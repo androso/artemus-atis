@@ -247,11 +247,20 @@ Los entregables del Proyecto Integrador y el diseño técnico se encuentran orga
 
 ## 9. Implementación, Ejecución y Pruebas
 
-La aplicación implementa las **10 historias de usuario (US-01 a US-10)** siguiendo estrictamente la arquitectura en 3 capas definida en la **Práctica 06**:
+La aplicación unifica el editor interactivo **SpacePlanner 2D** (React + TypeScript + Vite) con las **10 historias de usuario de Artemus (US-01 a US-10)** siguiendo estrictamente la arquitectura en 3 capas definida en la **Práctica 06**:
 
 ```text
 artemus-atis/
-├── app.py                          # Punto de entrada del servidor HTTP
+├── run.py                          # Punto de entrada principal (servidor unificado SpacePlanner + Artemus)
+├── app.py                          # Punto de entrada alternativo equivalente
+├── frontend/                       # Interfaz React + TypeScript + Vite (SpacePlanner 2D + flujos US-01..US-10)
+│   ├── src/
+│   │   ├── api/                    # Clientes REST (client.ts y artemusClient.ts con JWT)
+│   │   ├── components/             # Dashboard, AuthModal, ArtemusProjectPanel, FloorPlanCanvas, etc.
+│   │   ├── utils/                  # Geometría 2D, catálogo de mobiliario, conversor Artemus ↔ SpacePlanner
+│   │   └── __tests__/              # Suite Vitest (unidades, geometría, catálogo y conversor US-05/06)
+│   └── dist/                       # Compilación estática servida automáticamente por Python
+├── backend/                        # Persistencia SQLite y exportador PDF vectorial para planos libres
 ├── src/
 │   ├── bootstrap.py                # Composición de capas y datos demo
 │   ├── views/                      # capa_presentacion («view»): sin SQL ni reglas de negocio
@@ -259,8 +268,7 @@ artemus-atis/
 │   │   ├── frm_terreno.py          # FrmTerreno (US-02)
 │   │   ├── frm_espacios.py         # FrmEspacios (US-03, US-04, US-10)
 │   │   ├── frm_generador_layout.py # FrmGeneradorLayout (US-05..US-09)
-│   │   ├── web_server.py           # Servidor HTTP y API REST
-│   │   └── static/                 # Interfaz web + Canvas 2D interactivo
+│   │   └── web_server.py           # Servidor HTTP unificado (API REST + SPA React)
 │   ├── controllers/                # capa_logica («controller»): reglas de negocio y transacciones
 │   │   ├── auth_controller.py      # AuthController (JWT HS256, RBAC, 60 min inactividad)
 │   │   ├── proyecto_controller.py  # ProyectoController
@@ -284,24 +292,45 @@ artemus-atis/
 │       ├── exportacion_dao.py      # ExportacionDAO
 │       ├── revision_dao.py         # RevisionDAO
 │       └── notificacion_dao.py     # NotificacionDAO
-└── tests/                          # Suite automatizada (arquitectura, US-01..US-10, E2E HTTP)
+└── tests/                          # Suite automatizada Python (arquitectura, US-01..US-10, E2E HTTP y API)
 ```
 
 ### Ejecutar la aplicación
 
-Requiere únicamente **Python 3.10+** (biblioteca estándar, sin `pip install`):
+El backend requiere únicamente **Python 3.10+** (biblioteca estándar, sin `pip install`). Si el frontend aún no está compilado en `frontend/dist/`, compílelo primero con Node.js:
 
 ```bash
-python3 app.py
+# 1. Compilar el frontend React (si aún no existe frontend/dist/)
+npm --prefix frontend install
+npm --prefix frontend run build
+
+# 2. Iniciar el servidor unificado (equivalente a `python3 app.py`)
+python3 run.py
 ```
 
-Luego abra `http://127.0.0.1:8000` en su navegador. Al iniciar se crean automáticamente dos cuentas de demostración y un proyecto residencial de ejemplo (use `--no-seed` para iniciar con base limpia):
+Luego abra `http://127.0.0.1:8000` en su navegador. Al iniciar se crean automáticamente planos de ejemplo, dos cuentas de demostración y un proyecto residencial (use `--no-seed` para iniciar con base limpia):
 
 - **Propietario:** `propietario@artemus.app` / `Artemus2026!`
 - **Arquitecto:** `arquitecto@artemus.app` / `Artemus2026!`
 
-### Ejecutar la suite de pruebas automatizadas
+#### Modo desarrollo (recarga en vivo del frontend)
+
+En dos terminales separadas:
 
 ```bash
+# Terminal 1: API Python en http://127.0.0.1:8000
+python3 run.py
+
+# Terminal 2: Servidor Vite en http://127.0.0.1:5173 (con proxy /api → :8000)
+npm --prefix frontend run dev
+```
+
+### Ejecutar las suites de pruebas automatizadas
+
+```bash
+# Pruebas backend, arquitectura en capas y flujo E2E (34 pruebas)
 python3 -m unittest discover -s tests -v
+
+# Pruebas frontend React / geometría / conversor 2D (10 pruebas)
+npm --prefix frontend test
 ```
