@@ -2262,3 +2262,737 @@ dialog.sp-dialog::backdrop {
   margin-block-start: auto;
   padding-block-start: 8px;
 }
+
+/* === Artemus App Integration (US-01..US-05, US-10) === */
+
+.dash-nav button.dash-nav-item {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.artemus-user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-subtle, #f3f4f6);
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  font-size: 12.5px;
+  color: var(--ink-primary, #0f172a);
+}
+
+.artemus-user-name {
+  font-weight: 600;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artemus-role-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #e0e7ff;
+  color: #1e3a8a;
+}
+
+.artemus-auth-dialog {
+  max-width: 440px;
+  width: 94vw;
+}
+
+.artemus-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 0 22px 12px;
+}
+
+.artemus-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  background: #ffffff;
+  color: var(--ink-secondary, #475569);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.artemus-tab-btn.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.artemus-demo-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-demo-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted, #64748b);
+  margin-bottom: 8px;
+}
+
+.artemus-demo-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.artemus-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 14px;
+  border: 1px solid transparent;
+}
+
+.artemus-alert-ok {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.artemus-alert-warn {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.artemus-alert-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.artemus-projects-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.artemus-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.artemus-auth-cta {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 24px;
+  max-width: 560px;
+  margin: 24px auto;
+}
+
+.artemus-auth-cta h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.artemus-auth-cta p {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  color: var(--ink-secondary, #475569);
+  line-height: 1.5;
+}
+
+.artemus-projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 16px;
+}
+
+.artemus-project-card {
+  background: #ffffff;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.artemus-project-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.artemus-project-card-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+}
+
+.artemus-project-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary, #475569);
+  min-height: 36px;
+}
+
+.artemus-project-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline, #e2e8f0);
+  font-size: 12px;
+}
+
+.artemus-project-meta {
+  font-size: 12px;
+  color: var(--ink-muted, #64748b);
+}
+
+.artemus-step-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.artemus-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  background: #ffffff;
+  color: var(--ink-secondary, #475569);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.artemus-step-btn.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.artemus-main {
+  max-width: 1120px;
+}
+
+.artemus-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.artemus-card-head h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+
+.artemus-card-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary, #475569);
+}
+
+.artemus-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.artemus-pill.ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.artemus-pill.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.artemus-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.artemus-form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.artemus-area-summary {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.artemus-catalog-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.artemus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  background: #f8fafc;
+  font-size: 12px;
+  cursor: pointer;
+  color: #1e293b;
+}
+
+.artemus-chip:hover {
+  background: #e2e8f0;
+}
+
+.artemus-chip small {
+  color: #64748b;
+  font-family: var(--font-mono);
+}
+
+.artemus-inline-form {
+  display: grid;
+  grid-template-columns: 2fr 1.2fr 0.8fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+  margin-bottom: 16px;
+}
+
+.artemus-inline-submit {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 1px;
+}
+
+.artemus-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.artemus-table th,
+.artemus-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-table.compact th,
+.artemus-table.compact td {
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+
+.artemus-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted, #64748b);
+}
+
+.artemus-empty-cell {
+  text-align: center !important;
+  color: var(--ink-muted, #64748b);
+  padding: 20px !important;
+}
+
+.artemus-zone-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.artemus-zone-badge.zone-social {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.artemus-zone-badge.zone-privada {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.artemus-zone-badge.zone-servicio {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.artemus-row-actions,
+.artemus-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.artemus-levels-box {
+  grid-column: 1 / -1;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-levels-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.artemus-level-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.artemus-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.artemus-summary-box {
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  border-radius: 10px;
+  padding: 14px;
+  background: #f8fafc;
+}
+
+.artemus-summary-box.full {
+  grid-column: 1 / -1;
+  background: #ffffff;
+}
+
+.artemus-summary-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.artemus-summary-box-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.artemus-kv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.artemus-kv-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.artemus-proposal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  margin-bottom: 18px;
+}
+
+.artemus-proposal-title {
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+
+.artemus-balance-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.artemus-kpi {
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.artemus-kpi span {
+  font-size: 11px;
+  color: var(--ink-muted, #64748b);
+  text-transform: uppercase;
+}
+
+.artemus-kpi strong {
+  font-size: 16px;
+}
+
+.muted {
+  color: var(--ink-muted, #64748b);
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.icon-btn-sm.danger:hover {
+  color: #b91c1c;
+  background: #fee2e2;
+}
+
+/* === Artemus Phase 2 (US-06, US-07, US-08, US-09) === */
+
+.artemus-export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  margin-bottom: 18px;
+}
+
+.artemus-versions-wrap {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-compare-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-compare-bar .form-select {
+  width: auto;
+  min-width: 150px;
+}
+
+.artemus-compare-result {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-audit-form {
+  padding: 16px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+  margin-bottom: 16px;
+}
+
+.artemus-audit-form h3 {
+  margin: 0 0 12px;
+  font-size: 14.5px;
+}
+
+.artemus-revisions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.artemus-revision-item {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border-hairline, #e2e8f0);
+}
+
+.artemus-revision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.artemus-revision-item p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-primary, #0f172a);
+}
+
+.artemus-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 900;
+  padding: 16px;
+}
+
+.artemus-confirm-modal {
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 22px;
+  max-width: 460px;
+  width: 100%;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+}
+
+.artemus-confirm-modal h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+
+.artemus-confirm-modal p {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.artemus-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--border-hairline, #e2e8f0);
+  font-size: 12.5px;
+}
+
+.artemus-editor-bar.has-collision {
+  background: #fef2f2;
+  border-bottom-color: #fca5a5;
+}
+
+.artemus-editor-bar-left,
+.artemus-editor-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.artemus-editor-feedback {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.artemus-editor-feedback.ok {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.artemus-editor-feedback.err {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
+.artemus-editor-feedback ul {
+  margin: 4px 0 0 18px;
+  padding: 0;
+}
+
+.artemus-notifs-card {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.artemus-notifs-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #1e3a8a;
+  margin-bottom: 8px;
+}
+
+.artemus-notifs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.artemus-notif-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #1e293b;
+  background: #ffffff;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #dbeafe;
+}

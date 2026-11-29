@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { artemusVersionToSpacePlan, spacePlanToArtemusSpaces } from '../utils/artemusToPlan';
 import { FURNITURE_CATALOG } from '../utils/catalog';
 import {
   clampOpeningsToWalls,
@@ -180,5 +181,145 @@ describe('Spanish furniture catalog', () => {
       (i) => i.name.toLowerCase().includes('sofá') || i.keywords.includes('sofa')
     );
     expect(sofas.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('Artemus layout to SpacePlanner converter (US-05)', () => {
+  it('converts Artemus meters geometry into SpacePlanner cm floors, deduplicated walls, rooms, and openings', () => {
+    const plan = artemusVersionToSpacePlan(
+      {
+        id: 'proj-1',
+        usuario_id: 'user-1',
+        nombre: 'Casa San Miguel',
+        descripcion: 'Demo',
+        estado: 'PROPUESTA_GENERADA',
+        creado_en: '2026-11-29T00:00:00Z',
+        actualizado_en: '2026-11-29T00:00:00Z',
+      },
+      {
+        id: 'ver-1',
+        propuesta_id: 'prop-1',
+        codigo_version: 'v1.0',
+        estado: 'GENERADA',
+        creado_en: '2026-11-29T00:00:00Z',
+        geometria: {
+          terreno: {
+            frente: 12,
+            fondo: 18,
+            retiro: 1,
+            orientacion: 'NORTE',
+            area_total: 216,
+            area_construible_planta: 160,
+            area_construible_total: 160,
+          },
+          numero_plantas: 1,
+          variante: 0,
+          estilo: 'Contemporáneo',
+          estacionamientos: 1,
+          ampliacion: false,
+          espacios: [
+            {
+              id: 'r1',
+              nombre: 'Sala',
+              tipo: 'Sala',
+              zona: 'social',
+              planta: 1,
+              area_solicitada: 20,
+              es_circulacion: false,
+              x: 1,
+              y: 1,
+              ancho: 4,
+              alto: 5,
+              area_obtenida: 20,
+            },
+            {
+              id: 'r2',
+              nombre: 'Cocina',
+              tipo: 'Cocina',
+              zona: 'servicio',
+              planta: 1,
+              area_solicitada: 15,
+              es_circulacion: false,
+              x: 5,
+              y: 1,
+              ancho: 3,
+              alto: 5,
+              area_obtenida: 15,
+            },
+          ],
+          puertas: [{ planta: 1, x: 5, y: 2.5, ancho: 0.9, orientacion: 'vertical', principal: false }],
+          ventanas: [{ planta: 1, x: 2, y: 1, ancho: 1.5, orientacion: 'horizontal' }],
+        },
+      }
+    );
+
+    expect(plan.units).toBe('m');
+    expect(plan.floors).toHaveLength(1);
+    const floor = plan.floors[0];
+    expect(floor.rooms).toHaveLength(2);
+    // Two adjacent 4-wall rooms share 1 vertical wall => 7 deduplicated walls
+    expect(floor.walls).toHaveLength(7);
+    expect(floor.openings.filter((o) => o.kind === 'door')).toHaveLength(1);
+    expect(floor.openings.filter((o) => o.kind === 'window')).toHaveLength(1);
+
+    // Reverse conversion preserves room coordinates in meters for US-06 collision checks
+    const back = spacePlanToArtemusSpaces(plan, {
+      id: 'ver-1',
+      propuesta_id: 'prop-1',
+      codigo_version: 'v1.0',
+      estado: 'BORRADOR',
+      creado_en: '2026-11-29T00:00:00Z',
+      geometria: {
+        terreno: {
+          frente: 12,
+          fondo: 18,
+          retiro: 1,
+          orientacion: 'NORTE',
+          area_total: 216,
+          area_construible_planta: 160,
+          area_construible_total: 160,
+        },
+        numero_plantas: 1,
+        variante: 0,
+        estilo: 'Contemporáneo',
+        estacionamientos: 1,
+        ampliacion: false,
+        espacios: [
+          {
+            id: 'r1',
+            nombre: 'Sala',
+            tipo: 'Sala',
+            zona: 'social',
+            planta: 1,
+            area_solicitada: 20,
+            es_circulacion: false,
+            x: 1,
+            y: 1,
+            ancho: 4,
+            alto: 5,
+            area_obtenida: 20,
+          },
+          {
+            id: 'r2',
+            nombre: 'Cocina',
+            tipo: 'Cocina',
+            zona: 'servicio',
+            planta: 1,
+            area_solicitada: 15,
+            es_circulacion: false,
+            x: 5,
+            y: 1,
+            ancho: 3,
+            alto: 5,
+            area_obtenida: 15,
+          },
+        ],
+        puertas: [],
+        ventanas: [],
+      },
+    });
+    expect(back).toHaveLength(2);
+    expect(back[0]).toMatchObject({ id: 'r1', x: 1, y: 1, ancho: 4, alto: 5, zona: 'social' });
+    expect(back[1]).toMatchObject({ id: 'r2', x: 5, y: 1, ancho: 3, alto: 5, zona: 'servicio' });
   });
 });

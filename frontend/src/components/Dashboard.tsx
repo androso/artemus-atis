@@ -1,9 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  Building2,
+  Check,
   Copy,
   ExternalLink,
   LayoutGrid,
   List,
+  LogIn,
+  LogOut,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -12,7 +17,9 @@ import {
   Star,
   Trash2,
   Upload,
+  UserCheck,
 } from 'lucide-react';
+import type { ArtemusProject, ArtemusUser, NotificacionArtemus } from '../types/artemus';
 import type { Plan } from '../types/plan';
 import { getFloorBounds, wallNormal } from '../utils/geometry';
 import { drawFurnitureSymbol } from '../utils/symbolRenderer';
@@ -21,6 +28,18 @@ import { formatArea, UNIT_LABELS } from '../utils/units';
 interface DashboardProps {
   plans: Plan[];
   loading: boolean;
+  user: ArtemusUser | null;
+  artemusProjects: ArtemusProject[];
+  artemusLoading: boolean;
+  notifications: NotificacionArtemus[];
+  onMarkNotificationRead: (notifId: string) => Promise<void>;
+  activeSection: 'plans' | 'projects';
+  onSectionChange: (section: 'plans' | 'projects') => void;
+  onOpenAuth: () => void;
+  onLogout: () => void;
+  onOpenArtemusProject: (project: ArtemusProject) => void;
+  onCreateArtemusProject: (name: string, description: string) => Promise<void>;
+  onDeleteArtemusProject: (projectId: string) => Promise<void>;
   onOpenPlan: (planId: string) => void;
   onNewPlanClick: () => void;
   onImportJsonPlan: (rawPlan: Partial<Plan>) => void;
@@ -44,6 +63,18 @@ function relativeTimeEs(iso: string): string {
 export const Dashboard: React.FC<DashboardProps> = ({
   plans,
   loading,
+  user,
+  artemusProjects,
+  artemusLoading,
+  notifications,
+  onMarkNotificationRead,
+  activeSection,
+  onSectionChange,
+  onOpenAuth,
+  onLogout,
+  onOpenArtemusProject,
+  onCreateArtemusProject,
+  onDeleteArtemusProject,
   onOpenPlan,
   onNewPlanClick,
   onImportJsonPlan,
@@ -59,7 +90,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [newProjOpen, setNewProjOpen] = useState(false);
+  const [newProjName, setNewProjName] = useState('');
+  const [newProjDesc, setNewProjDesc] = useState('');
+  const [creatingProj, setCreatingProj] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCreateProjectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProjName.trim()) return;
+    setCreatingProj(true);
+    try {
+      await onCreateArtemusProject(newProjName.trim(), newProjDesc.trim());
+      setNewProjName('');
+      setNewProjDesc('');
+      setNewProjOpen(false);
+    } finally {
+      setCreatingProj(false);
+    }
+  };
 
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -118,10 +167,45 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <nav className="dash-nav" aria-label="Principal">
-          <span className="dash-nav-item active">Panel</span>
+          <button
+            type="button"
+            className={`dash-nav-item ${activeSection === 'plans' ? 'active' : ''}`}
+            onClick={() => onSectionChange('plans')}
+          >
+            Planos libres
+          </button>
+          <button
+            type="button"
+            className={`dash-nav-item ${activeSection === 'projects' ? 'active' : ''}`}
+            onClick={() => onSectionChange('projects')}
+          >
+            <Building2 size={14} style={{ marginRight: 5, verticalAlign: '-2px' }} />
+            Proyectos Artemus
+          </button>
         </nav>
 
         <div className="dash-actions">
+          {user ? (
+            <div className="artemus-user-chip">
+              <UserCheck size={14} />
+              <span className="artemus-user-name">{user.nombre_completo}</span>
+              <span className="artemus-role-badge">{user.rol}</span>
+              <button
+                type="button"
+                className="icon-btn-sm"
+                onClick={onLogout}
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="btn-ghost-sm" onClick={onOpenAuth}>
+              <LogIn size={14} />
+              <span>Iniciar sesión</span>
+            </button>
+          )}
           <input
             ref={importInputRef}
             type="file"
@@ -129,23 +213,190 @@ export const Dashboard: React.FC<DashboardProps> = ({
             style={{ display: 'none' }}
             onChange={handleFileImport}
           />
-          <button
-            type="button"
-            className="btn-ghost-sm dash-import-btn"
-            onClick={() => importInputRef.current?.click()}
-            title="Importar archivo de plano (.json)"
-          >
-            <Upload size={14} />
-            <span>Importar JSON</span>
-          </button>
-          <button type="button" className="btn-navy-primary" onClick={onNewPlanClick}>
-            <Plus size={15} />
-            <span>Nuevo plano</span>
-          </button>
+          {activeSection === 'plans' ? (
+            <>
+              <button
+                type="button"
+                className="btn-ghost-sm dash-import-btn"
+                onClick={() => importInputRef.current?.click()}
+                title="Importar archivo de plano (.json)"
+              >
+                <Upload size={14} />
+                <span>Importar JSON</span>
+              </button>
+              <button type="button" className="btn-navy-primary" onClick={onNewPlanClick}>
+                <Plus size={15} />
+                <span>Nuevo plano</span>
+              </button>
+            </>
+          ) : (
+            user?.rol === 'PROPIETARIO' && (
+              <button
+                type="button"
+                className="btn-navy-primary"
+                onClick={() => setNewProjOpen((v) => !v)}
+              >
+                <Plus size={15} />
+                <span>Nuevo proyecto</span>
+              </button>
+            )
+          )}
         </div>
       </header>
 
       <main className="dash-main">
+        {activeSection === 'projects' ? (
+          <div className="artemus-projects-section">
+            <div className="dash-heading-row">
+              <div>
+                <h1 className="dash-title">
+                  {user?.rol === 'ARQUITECTO'
+                    ? 'Consola de Proyectos Residenciales'
+                    : 'Mis Proyectos Artemus'}
+                </h1>
+                <p className="dash-subtitle">
+                  Registra terreno, programa de espacios, preferencias y genera propuestas 2D para
+                  editar en SpacePlanner.
+                </p>
+              </div>
+            </div>
+
+            {!user ? (
+              <div className="artemus-card artemus-auth-cta">
+                <Building2 size={32} />
+                <h2>Inicia sesión para gestionar proyectos Artemus</h2>
+                <p>
+                  Usa una cuenta de <strong>Propietario</strong> o <strong>Arquitecto</strong> para
+                  registrar terreno (US-02), definir espacios (US-03), preferencias (US-04) y
+                  generar layouts conceptuales 2D (US-05).
+                </p>
+                <button type="button" className="btn-navy-primary" onClick={onOpenAuth}>
+                  <LogIn size={15} />
+                  <span>Iniciar sesión o registrarse</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {notifications.some((n) => !n.leida) && (
+                  <div className="artemus-notifs-card">
+                    <div className="artemus-notifs-head">
+                      <Bell size={15} />
+                      <strong>Notificaciones de revisión técnica (US-09)</strong>
+                    </div>
+                    <div className="artemus-notifs-list">
+                      {notifications
+                        .filter((n) => !n.leida)
+                        .map((n) => (
+                          <div key={n.id} className="artemus-notif-row">
+                            <span>{n.mensaje}</span>
+                            <button
+                              type="button"
+                              className="btn-ghost-xs"
+                              onClick={() => onMarkNotificationRead(n.id)}
+                            >
+                              <Check size={12} /> Marcar leída
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {newProjOpen && user.rol === 'PROPIETARIO' && (
+                  <form
+                    className="artemus-card artemus-new-project-form"
+                    onSubmit={handleCreateProjectSubmit}
+                  >
+                    <h3>Crear nuevo proyecto residencial</h3>
+                    <div className="artemus-form-grid">
+                      <label className="form-field">
+                        <span className="form-label">Nombre del proyecto</span>
+                        <input
+                          type="text"
+                          className="form-input"
+                          placeholder="Ej. Casa Residencial San Miguel"
+                          value={newProjName}
+                          onChange={(e) => setNewProjName(e.target.value)}
+                          required
+                        />
+                      </label>
+                      <label className="form-field">
+                        <span className="form-label">Descripción breve</span>
+                        <input
+                          type="text"
+                          className="form-input"
+                          placeholder="Ej. Vivienda de 1 planta con 3 dormitorios"
+                          value={newProjDesc}
+                          onChange={(e) => setNewProjDesc(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <div className="artemus-form-actions">
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() => setNewProjOpen(false)}
+                      >
+                        Cancelar
+                      </button>
+                      <button type="submit" className="btn-navy-primary" disabled={creatingProj}>
+                        {creatingProj ? 'Creando...' : 'Crear proyecto'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {artemusLoading ? (
+                  <div className="dash-empty">Cargando proyectos Artemus...</div>
+                ) : artemusProjects.length === 0 ? (
+                  <div className="dash-empty">
+                    No hay proyectos aún.{' '}
+                    {user.rol === 'PROPIETARIO' && 'Haz clic en "Nuevo proyecto" para comenzar.'}
+                  </div>
+                ) : (
+                  <div className="artemus-projects-grid">
+                    {artemusProjects.map((proj) => (
+                      <div key={proj.id} className="artemus-project-card">
+                        <div className="artemus-project-card-head">
+                          <h3>{proj.nombre}</h3>
+                          <span className="artemus-pill">{proj.estado}</span>
+                        </div>
+                        <p className="artemus-project-desc">
+                          {proj.descripcion || 'Proyecto residencial sin descripción.'}
+                        </p>
+                        <div className="artemus-project-card-foot">
+                          <span className="muted">
+                            Actualizado {relativeTimeEs(proj.actualizado_en || proj.creado_en)}
+                          </span>
+                          <div className="artemus-btn-group">
+                            <button
+                              type="button"
+                              className="btn-navy-primary"
+                              onClick={() => onOpenArtemusProject(proj)}
+                            >
+                              Abrir proyecto
+                            </button>
+                            {user.rol === 'PROPIETARIO' && proj.usuario_id === user.id && (
+                              <button
+                                type="button"
+                                className="icon-btn-sm danger"
+                                title="Eliminar proyecto"
+                                onClick={() => onDeleteArtemusProject(proj.id)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <>
         <div className="dash-heading-row">
           <div>
             <h1 className="dash-title">Mis planos</h1>
@@ -357,6 +608,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               );
             })}
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

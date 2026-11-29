@@ -12,8 +12,8 @@ import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlparse
 
 from src.controllers.exceptions import (
     ErrorArtemus,
@@ -28,6 +28,7 @@ from .frm_login import FrmLogin
 from .frm_terreno import FrmTerreno
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
 
 class ArtemusViewsBundle:
@@ -50,8 +51,13 @@ def crear_servidor_http(
     views: ArtemusViewsBundle,
     host: str = "127.0.0.1",
     port: int = 8000,
+    static_dir: Path | None = None,
+    plan_store: Any | None = None,
+    pdf_exporter: Callable[[dict[str, Any], dict[str, Any] | None], bytes] | None = None,
 ) -> ThreadingHTTPServer:
-    """Crea un ThreadingHTTPServer enlazado a las vistas de Artemus App."""
+    """Crea un ThreadingHTTPServer enlazado a las vistas de Artemus App y SpacePlanner 2D."""
+
+    spa_dir = static_dir or (FRONTEND_DIST_DIR if (FRONTEND_DIST_DIR / "index.html").is_file() else STATIC_DIR)
 
     class ArtemusRequestHandler(BaseHTTPRequestHandler):
         server_version = "ArtemusHTTP/1.0"
@@ -120,21 +126,44 @@ def crear_servidor_http(
             self.wfile.write(contenido)
 
         def _servir_estatico(self, path: str) -> None:
-            if path in ("/", "/propietario", "/arquitecto", "/login"):
-                objetivo = STATIC_DIR / "index.html"
-            else:
-                rel = path.lstrip("/")
-                if rel.startswith("static/"):
-                    rel = rel[len("static/"):]
-                objetivo = (STATIC_DIR / rel).resolve()
-                if not str(objetivo).startswith(str(STATIC_DIR.resolve())) or not objetivo.is_file():
-                    self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Recurso no encontrado."})
+            rel = path.lstrip("/")
+            if rel.startswith("static/") and spa_dir == STATIC_DIR:
+                rel = rel[len("static/"):]
+            if rel:
+                candidate = (spa_dir / rel).resolve()
+                if str(candidate).startswith(str(spa_dir.resolve())) and candidate.is_file():
+                    mime, _ = mimetypes.guess_type(str(candidate))
+                    contenido = candidate.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header(
+                        "Content-Type",
+                        f"{mime or 'application/octet-stream'}; charset=utf-8"
+                        if (mime or "").startswith("text/") or mime == "application/javascript"
+                        else (mime or "application/octet-stream"),
+                    )
+                    self.send_header("Content-Length", str(len(contenido)))
+                    self._enviar_cabeceras_seguridad()
+                    self.end_headers()
+                    self.wfile.write(contenido)
                     return
 
-            mime, _ = mimetypes.guess_type(str(objetivo))
-            contenido = objetivo.read_bytes()
+            index_file = spa_dir / "index.html"
+            if not index_file.is_file():
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Recurso no encontrado."})
+                return
+
+            if spa_dir == STATIC_DIR and path not in ("/", "/propietario", "/arquitecto", "/login"):
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Recurso no encontrado."})
+                return
+
+            html = index_file.read_text(encoding="utf-8")
+            if plan_store is not None and spa_dir != STATIC_DIR:
+                initial_json = json.dumps(plan_store.list_plans(), ensure_ascii=False).replace("</", "<\\/")
+                inject = f"<script>window.__INITIAL_PLANS__ = {initial_json};</script></head>"
+                html = html.replace("</head>", inject, 1)
+            contenido = html.encode("utf-8")
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8" if (mime or "").startswith("text/") or mime == "application/javascript" else (mime or "application/octet-stream"))
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(contenido)))
             self._enviar_cabeceras_seguridad()
             self.end_headers()
@@ -155,7 +184,76 @@ def crear_servidor_http(
             try:
                 # === Salud ===
                 if path == "/api/health" and metodo == "GET":
-                    self._enviar_json(HTTPStatus.OK, {"ok": True, "servicio": "Artemus App"})
+                    payload: dict[str, Any] = {"ok": True, "servicio": "Artemus + SpacePlanner 2D"}
+                    if plan_store is not None:
+                        payload["plans"] = plan_store.count_plans()
+                    self._enviar_json(HTTPStatus.OK, payload)
+                    return
+
+                # === SpacePlanner 2D: Planos libres (sin requerir autenticación) ===
+                if plan_store is not None and (path == "/api/plans" or path.startswith("/api/plans/")):
+                    if path == "/api/plans" and metodo == "GET":
+                        search = qs.get("search", [""])[0]
+                        plan_type = qs.get("type", ["all"])[0]
+                        sort = qs.get("sort", ["updated"])[0]
+                        self._enviar_json(
+                            HTTPStatus.OK,
+                            {"plans": plan_store.list_plans(search=search, plan_type=plan_type, sort=sort)},
+                        )
+                        return
+                    if path == "/api/plans" and metodo == "POST":
+                        body = self._leer_json()
+                        plan = plan_store.create_plan(
+                            name=str(body.get("name", "Mi primer plano")),
+                            plan_type=str(body.get("planType", "single")),
+                            units=str(body.get("units", "ft-in")),
+                            data=body.get("data"),
+                            pinned=bool(body.get("pinned", False)),
+                        )
+                        self._enviar_json(HTTPStatus.CREATED, plan)
+                        return
+                    if path.endswith("/duplicate") and metodo == "POST":
+                        plan_id = unquote(path[len("/api/plans/") : -len("/duplicate")].strip("/"))
+                        dup = plan_store.duplicate_plan(plan_id)
+                        if not dup:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.CREATED, dup)
+                        return
+                    plan_id = unquote(path[len("/api/plans/") :].strip("/"))
+                    if metodo == "GET":
+                        plan = plan_store.get_plan(plan_id)
+                        if not plan:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.OK, plan)
+                        return
+                    if metodo in ("PUT", "PATCH"):
+                        updated = plan_store.update_plan(plan_id, self._leer_json())
+                        if not updated:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.OK, updated)
+                        return
+                    if metodo == "DELETE":
+                        deleted = plan_store.delete_plan(plan_id)
+                        if not deleted:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.OK, {"deleted": True, "id": plan_id})
+                        return
+
+                if path == "/api/export/pdf" and metodo == "POST" and pdf_exporter is not None:
+                    body = self._leer_json()
+                    plan_payload = body.get("plan")
+                    if not isinstance(plan_payload, dict) and body.get("planId") and plan_store is not None:
+                        plan_payload = plan_store.get_plan(str(body["planId"]))
+                    if not isinstance(plan_payload, dict):
+                        self._enviar_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Falta el plano para exportar."})
+                        return
+                    pdf_bytes = pdf_exporter(plan_payload, body.get("options"))
+                    filename = str(plan_payload.get("name", "plano")).strip().replace(" ", "_") or "plano"
+                    self._enviar_archivo(pdf_bytes, "application/pdf", f"{filename}.pdf")
                     return
 
                 # === US-01: Autenticación ===
@@ -398,7 +496,18 @@ def crear_servidor_http(
         def do_PUT(self) -> None:
             self._manejar("PUT")
 
+        def do_PATCH(self) -> None:
+            self._manejar("PATCH")
+
         def do_DELETE(self) -> None:
             self._manejar("DELETE")
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
     return ThreadingHTTPServer((host, port), ArtemusRequestHandler)
