@@ -241,4 +241,67 @@ Los entregables del Proyecto Integrador y el diseño técnico se encuentran orga
 - **Lab 2 — Plan Ágil / Sprint 0:** `README.md` y tablero de GitHub Projects
 - **Práctica 03 / Lab 3 — Modelado UML:** `docs/uml/diagrama_clases_artemus.mmd` y `docs/ATIS_Artemus_Capstone/02_Deliverables/Laboratorio3_ArtemusApp_Equipo_Corregido.pdf`
 - **Práctica 06 — Arquitectura en Capas:** `docs/ATIS_Artemus_Capstone/02_Deliverables/Practica06_Arquitectura_Capas_Equipo.pdf`
-- **Estructura objetivo en 3 capas (`ARCH-01`, [#15](https://github.com/androso/artemus-atis/issues/15)):** `src/views/`, `src/controllers/` y `src/models/` (pendiente de implementación).
+- **Estructura implementada en 3 capas (`ARCH-01`, [#15](https://github.com/androso/artemus-atis/issues/15)):** `src/views/`, `src/controllers/` y `src/models/` (implementada con Python 3 + SQLite + HTML5 Canvas 2D, sin dependencias externas).
+
+---
+
+## 9. Implementación, Ejecución y Pruebas
+
+La aplicación implementa las **10 historias de usuario (US-01 a US-10)** siguiendo estrictamente la arquitectura en 3 capas definida en la **Práctica 06**:
+
+```text
+artemus-atis/
+├── app.py                          # Punto de entrada del servidor HTTP
+├── src/
+│   ├── bootstrap.py                # Composición de capas y datos demo
+│   ├── views/                      # capa_presentacion («view»): sin SQL ni reglas de negocio
+│   │   ├── frm_login.py            # FrmLogin (US-01)
+│   │   ├── frm_terreno.py          # FrmTerreno (US-02)
+│   │   ├── frm_espacios.py         # FrmEspacios (US-03, US-04, US-10)
+│   │   ├── frm_generador_layout.py # FrmGeneradorLayout (US-05..US-09)
+│   │   ├── web_server.py           # Servidor HTTP y API REST
+│   │   └── static/                 # Interfaz web + Canvas 2D interactivo
+│   ├── controllers/                # capa_logica («controller»): reglas de negocio y transacciones
+│   │   ├── auth_controller.py      # AuthController (JWT HS256, RBAC, 60 min inactividad)
+│   │   ├── proyecto_controller.py  # ProyectoController
+│   │   ├── terreno_controller.py   # TerrenoController
+│   │   ├── espacio_controller.py   # EspacioController
+│   │   ├── preferencias_controller.py
+│   │   ├── layout_engine.py        # Motor geométrico 2D zonificado + detector de colisiones
+│   │   ├── propuesta_controller.py # PropuestaController (US-05, US-06, US-07)
+│   │   ├── exportacion_controller.py # Exportador PDF 1.4 y DXF CAD 1:1 (US-08)
+│   │   ├── revision_controller.py  # Auditoría del arquitecto y notificaciones (US-09)
+│   │   └── resumen_controller.py   # Resumen consolidado y alertas (US-10)
+│   └── models/                     # capa_datos («dao»): única capa con SQL y SQLite
+│       ├── conexion.py             # ConexionBD (conexión compartida, commit/rollback)
+│       ├── usuario_dao.py          # UsuarioDAO
+│       ├── proyecto_dao.py         # ProyectoDAO
+│       ├── terreno_dao.py          # TerrenoDAO
+│       ├── espacio_dao.py          # EspacioDAO
+│       ├── preferencias_dao.py     # PreferenciasDAO
+│       ├── propuesta_dao.py        # PropuestaDAO
+│       ├── version_layout_dao.py   # VersionLayoutDAO
+│       ├── exportacion_dao.py      # ExportacionDAO
+│       ├── revision_dao.py         # RevisionDAO
+│       └── notificacion_dao.py     # NotificacionDAO
+└── tests/                          # Suite automatizada (arquitectura, US-01..US-10, E2E HTTP)
+```
+
+### Ejecutar la aplicación
+
+Requiere únicamente **Python 3.10+** (biblioteca estándar, sin `pip install`):
+
+```bash
+python3 app.py
+```
+
+Luego abra `http://127.0.0.1:8000` en su navegador. Al iniciar se crean automáticamente dos cuentas de demostración y un proyecto residencial de ejemplo (use `--no-seed` para iniciar con base limpia):
+
+- **Propietario:** `propietario@artemus.app` / `Artemus2026!`
+- **Arquitecto:** `arquitecto@artemus.app` / `Artemus2026!`
+
+### Ejecutar la suite de pruebas automatizadas
+
+```bash
+python3 -m unittest discover -s tests -v
+```
