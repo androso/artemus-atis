@@ -69,3 +69,42 @@ export interface SaveTerrenoResult {
   terreno: Terreno;
   advertencia: string | null;
 }
+
+export type EspacioZona = 'social' | 'privada' | 'servicio';
+
+export interface EspacioCatalogoItem {
+  tipo: string;
+  zona: EspacioZona;
+  area_minima: number;
+  area_sugerida: number;
+}
+
+export interface EspacioRequerido {
+  espacio_id: string;
+  proyecto_id: string;
+  tipo: string;
+  zona: EspacioZona;
+  cantidad: number;
+  area_deseada: number;
+  es_personalizado: boolean;
+  planta_preferida: number;
+}
+
+export interface EspaciosResponse {
+  espacios: EspacioRequerido[];
+  catalogo: EspacioCatalogoItem[];
+  area_total_solicitada: number;
+  area_maxima_construible: number | null;
+  sobreocupacion: boolean;
+  exceso_m2: number;
+  advertencia: string | null;
+}
+
+export interface EspacioInput {
+  tipo: string;
+  zona: EspacioZona;
+  cantidad: number;
+  area_deseada: number;
+  es_personalizado: boolean;
+  planta_preferida: number;
+}

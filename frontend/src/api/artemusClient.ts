@@ -6,6 +6,11 @@ import type {
   AuthResponse,
   AuthSession,
   CreateProjectInput,
+  EspacioCatalogoItem,
+  EspacioInput,
+  EspacioRequerido,
+  EspaciosResponse,
+  EspacioZona,
   LoginInput,
   Orientacion,
   RegistrationInput,
@@ -154,7 +159,7 @@ function invalidResponse(): ArtemusApiError {
   return new ArtemusApiError('La respuesta del servidor no es válida.', 502);
 }
 
-async function requestJson(method: 'GET' | 'PUT' | 'DELETE', path: string, input?: unknown): Promise<unknown> {
+async function requestJson(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, input?: unknown): Promise<unknown> {
   const init: RequestInit = { method, credentials: 'include' };
   if (input !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
@@ -269,4 +274,111 @@ export async function saveTerreno(proyectoId: string, input: TerrenoInput): Prom
     throw invalidResponse();
   }
   return { terreno: parseTerreno(body.terreno), advertencia };
+}
+
+function isEspacioZona(value: unknown): value is EspacioZona {
+  return value === 'social' || value === 'privada' || value === 'servicio';
+}
+
+function parseCatalogoItem(value: unknown): EspacioCatalogoItem {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const { tipo, zona, area_minima, area_sugerida } = value;
+  if (
+    typeof tipo !== 'string' || tipo.trim() === '' || !isEspacioZona(zona) ||
+    typeof area_minima !== 'number' || !Number.isFinite(area_minima) ||
+    typeof area_sugerida !== 'number' || !Number.isFinite(area_sugerida)
+  ) {
+    throw invalidResponse();
+  }
+  return { tipo, zona, area_minima, area_sugerida };
+}
+
+function parseEspacio(value: unknown): EspacioRequerido {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const {
+    espacio_id, proyecto_id, tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida,
+  } = value;
+  if (
+    typeof espacio_id !== 'string' || espacio_id.length === 0 ||
+    typeof proyecto_id !== 'string' || proyecto_id.length === 0 ||
+    typeof tipo !== 'string' || tipo.trim() === '' || !isEspacioZona(zona) ||
+    typeof cantidad !== 'number' || !Number.isInteger(cantidad) || cantidad < 1 || cantidad > 10 ||
+    typeof area_deseada !== 'number' || !Number.isFinite(area_deseada) ||
+    typeof es_personalizado !== 'boolean' ||
+    typeof planta_preferida !== 'number' || !Number.isInteger(planta_preferida) || planta_preferida < 1 || planta_preferida > 3
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    espacio_id,
+    proyecto_id,
+    tipo,
+    zona,
+    cantidad,
+    area_deseada,
+    es_personalizado,
+    planta_preferida,
+  };
+}
+
+function parseEspaciosResponse(value: unknown): EspaciosResponse {
+  const body = okBody(value);
+  const {
+    espacios,
+    catalogo,
+    area_total_solicitada,
+    area_maxima_construible,
+    sobreocupacion,
+    exceso_m2,
+    advertencia,
+  } = body;
+  if (
+    !Array.isArray(espacios) || !Array.isArray(catalogo) ||
+    typeof area_total_solicitada !== 'number' || !Number.isFinite(area_total_solicitada) ||
+    (area_maxima_construible !== null &&
+      (typeof area_maxima_construible !== 'number' || !Number.isFinite(area_maxima_construible))) ||
+    typeof sobreocupacion !== 'boolean' ||
+    typeof exceso_m2 !== 'number' || !Number.isFinite(exceso_m2) ||
+    (advertencia !== null && typeof advertencia !== 'string')
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    espacios: espacios.map(parseEspacio),
+    catalogo: catalogo.map(parseCatalogoItem),
+    area_total_solicitada,
+    area_maxima_construible,
+    sobreocupacion,
+    exceso_m2,
+    advertencia,
+  };
+}
+
+function espaciosPath(proyectoId: string, espacioId?: string): string {
+  const path = `${projectPath(proyectoId)}/espacios`;
+  return espacioId ? `${path}/${encodeURIComponent(espacioId)}` : path;
+}
+
+export async function listEspacios(proyectoId: string): Promise<EspaciosResponse> {
+  return parseEspaciosResponse(await requestJson('GET', espaciosPath(proyectoId)));
+}
+
+export async function addEspacio(proyectoId: string, input: EspacioInput): Promise<EspaciosResponse> {
+  return parseEspaciosResponse(await requestJson('POST', espaciosPath(proyectoId), input));
+}
+
+export async function updateEspacio(
+  proyectoId: string,
+  espacioId: string,
+  input: EspacioInput,
+): Promise<EspaciosResponse> {
+  return parseEspaciosResponse(await requestJson('PUT', espaciosPath(proyectoId, espacioId), input));
+}
+
+export async function deleteEspacio(proyectoId: string, espacioId: string): Promise<EspaciosResponse> {
+  return parseEspaciosResponse(await requestJson('DELETE', espaciosPath(proyectoId, espacioId)));
 }
