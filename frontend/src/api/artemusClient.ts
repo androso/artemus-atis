@@ -1,15 +1,24 @@
 import type {
+  ArtemusProject,
   ArtemusRole,
   ArtemusUser,
   AuthRedirect,
   AuthResponse,
   AuthSession,
+  CreateProjectInput,
   LoginInput,
+  Orientacion,
   RegistrationInput,
+  SaveTerrenoResult,
+  Terreno,
+  TerrenoInput,
 } from '../types/artemus';
 
+/** Field name → message, as sent by the API in `campos` on a validation error. */
+export type ArtemusFieldErrors = Record<string, string>;
+
 export class ArtemusApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly campos: ArtemusFieldErrors = {}) {
     super(message);
     this.name = 'ArtemusApiError';
   }
@@ -78,11 +87,20 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+function parseFieldErrors(value: unknown): ArtemusFieldErrors {
+  if (!isRecord(value) || !isRecord(value.campos)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value.campos).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
+}
+
 function responseError(value: unknown, status: number): ArtemusApiError {
   const message = isRecord(value) && typeof value.error === 'string'
     ? value.error
     : `No se pudo completar la solicitud (HTTP ${status}).`;
-  return new ArtemusApiError(message, status);
+  return new ArtemusApiError(message, status, parseFieldErrors(value));
 }
 
 async function postJson(path: string, input: unknown): Promise<unknown> {
@@ -127,4 +145,120 @@ export async function logoutArtemus(): Promise<void> {
   if (!response.ok) {
     throw responseError(await readJson(response), response.status);
   }
+}
+
+// Projects and plots (US-02)
+
+function invalidResponse(): ArtemusApiError {
+  return new ArtemusApiError('La respuesta del servidor no es válida.', 502);
+}
+
+async function requestJson(method: 'GET' | 'PUT' | 'DELETE', path: string, input?: unknown): Promise<unknown> {
+  const init: RequestInit = { method, credentials: 'include' };
+  if (input !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(input);
+  }
+  const response = await fetch(path, init);
+  const body = await readJson(response);
+  if (!response.ok) {
+    throw responseError(body, response.status);
+  }
+  return body;
+}
+
+function okBody(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || value.ok !== true) {
+    throw invalidResponse();
+  }
+  return value;
+}
+
+function isOrientacion(value: unknown): value is Orientacion {
+  return value === 'NORTE' || value === 'SUR' || value === 'ESTE' || value === 'OESTE';
+}
+
+function parseProject(value: unknown): ArtemusProject {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const { proyecto_id, usuario_id, nombre, descripcion, estado, fecha_creacion, propietario_nombre } = value;
+  if (
+    typeof proyecto_id !== 'string' ||
+    proyecto_id.length === 0 ||
+    typeof usuario_id !== 'string' ||
+    typeof nombre !== 'string' ||
+    typeof descripcion !== 'string' ||
+    typeof estado !== 'string' ||
+    typeof fecha_creacion !== 'string' ||
+    typeof propietario_nombre !== 'string'
+  ) {
+    throw invalidResponse();
+  }
+  return { proyecto_id, usuario_id, nombre, descripcion, estado, fecha_creacion, propietario_nombre };
+}
+
+function parseTerreno(value: unknown): Terreno {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const {
+    terreno_id, proyecto_id, frente, fondo, area_total, orientacion, retiro, fecha_actualizacion,
+    area_construible_planta,
+  } = value;
+  const numbers = [frente, fondo, area_total, retiro, area_construible_planta];
+  if (
+    typeof terreno_id !== 'string' ||
+    typeof proyecto_id !== 'string' ||
+    typeof fecha_actualizacion !== 'string' ||
+    !isOrientacion(orientacion) ||
+    !numbers.every((number) => typeof number === 'number' && Number.isFinite(number))
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    terreno_id,
+    proyecto_id,
+    frente: frente as number,
+    fondo: fondo as number,
+    area_total: area_total as number,
+    orientacion,
+    retiro: retiro as number,
+    fecha_actualizacion,
+    area_construible_planta: area_construible_planta as number,
+  };
+}
+
+function projectPath(proyectoId: string): string {
+  return `/api/proyectos/${encodeURIComponent(proyectoId)}`;
+}
+
+export async function listArtemusProjects(): Promise<ArtemusProject[]> {
+  const body = okBody(await requestJson('GET', '/api/proyectos'));
+  if (!Array.isArray(body.proyectos)) {
+    throw invalidResponse();
+  }
+  return body.proyectos.map(parseProject);
+}
+
+export async function createArtemusProject(input: CreateProjectInput): Promise<ArtemusProject> {
+  return parseProject(okBody(await postJson('/api/proyectos', input)).proyecto);
+}
+
+export async function deleteArtemusProject(proyectoId: string): Promise<void> {
+  okBody(await requestJson('DELETE', projectPath(proyectoId)));
+}
+
+export async function getTerreno(proyectoId: string): Promise<Terreno | null> {
+  const body = okBody(await requestJson('GET', `${projectPath(proyectoId)}/terreno`));
+  return body.terreno === null ? null : parseTerreno(body.terreno);
+}
+
+export async function saveTerreno(proyectoId: string, input: TerrenoInput): Promise<SaveTerrenoResult> {
+  const body = okBody(await requestJson('PUT', `${projectPath(proyectoId)}/terreno`, input));
+  const { advertencia } = body;
+  if (advertencia !== null && typeof advertencia !== 'string') {
+    throw invalidResponse();
+  }
+  return { terreno: parseTerreno(body.terreno), advertencia };
 }

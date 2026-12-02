@@ -26,3 +26,40 @@ export interface RegistrationInput extends LoginInput {
   nombre_completo: string;
   rol: ArtemusRole;
 }
+
+export interface ArtemusProject {
+  proyecto_id: string;
+  usuario_id: string;
+  nombre: string;
+  descripcion: string;
+  estado: string;
+  fecha_creacion: string;
+  propietario_nombre: string;
+}
+
+export interface CreateProjectInput {
+  nombre: string;
+  descripcion: string;
+}
+
+export type Orientacion = 'NORTE' | 'SUR' | 'ESTE' | 'OESTE';
+
+export interface TerrenoInput {
+  frente: number;
+  fondo: number;
+  area_total: number;
+  orientacion: Orientacion;
+  retiro: number;
+}
+
+export interface Terreno extends TerrenoInput {
+  terreno_id: string;
+  proyecto_id: string;
+  fecha_actualizacion: string;
+  area_construible_planta: number;
+}
+
+export interface SaveTerrenoResult {
+  terreno: Terreno;
+  advertencia: string | null;
+}

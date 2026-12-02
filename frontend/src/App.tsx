@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Building2, LogOut, Ruler } from 'lucide-react';
+import { LogOut, Ruler } from 'lucide-react';
 import AuthModal from './components/AuthModal';
+import ProjectsPanel from './components/ProjectsPanel';
 import { ArtemusApiError, getCurrentSession, logoutArtemus } from './api/artemusClient';
 import type { AuthSession } from './types/artemus';
 
@@ -92,39 +93,27 @@ export default function App() {
         </div>
       </header>
 
-      <main className="main-layout">
-        <section className="intro-panel" aria-label="Artemus">
-          <div className="intro-content">
-            <h2>Planifica tu proyecto residencial y visualiza una propuesta 2D.</h2>
-          </div>
-          <div className="decor-grid" aria-hidden="true"><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
-        </section>
-
-        <section className="content-panel" aria-live="polite">
+      {appState.kind === 'authenticated' ? (
+        <main className="workspace-layout">
           {notice && <p className="notice" role="alert">{notice}</p>}
-          {appState.kind === 'loading' && <p className="loading-state">Comprobando tu sesión…</p>}
-          {appState.kind === 'anonymous' && <AuthModal onAuthenticated={handleAuthenticated} />}
-          {appState.kind === 'authenticated' && (
-            <section className="role-landing" aria-labelledby="landing-title">
-              <div className="landing-icon"><Building2 size={23} aria-hidden="true" /></div>
-              <p className="eyebrow">Panel de {appState.session.usuario.rol === 'PROPIETARIO' ? 'propietario' : 'arquitecto'}</p>
-              <h1 id="landing-title">
-                {appState.session.usuario.rol === 'PROPIETARIO' ? 'Proyectos residenciales' : 'Consola de revisión técnica'}
-              </h1>
-              <p>
-                {appState.session.usuario.rol === 'PROPIETARIO'
-                  ? 'Aquí podrás organizar los datos de tu terreno y preparar la propuesta de tu vivienda.'
-                  : 'Aquí podrás revisar propuestas y acompañar cada proyecto con tu criterio profesional.'}
-              </p>
-              <div className="landing-summary">
-                <span className="summary-mark"><Ruler size={16} aria-hidden="true" /></span>
-                <div><strong>Bienvenido, {appState.session.usuario.nombre_completo}</strong><span>Tu espacio de trabajo está listo.</span></div>
-                <span className="summary-role">{appState.session.usuario.rol}</span>
-              </div>
-            </section>
-          )}
-        </section>
-      </main>
+          <ProjectsPanel key={appState.session.usuario.usuario_id} session={appState.session} />
+        </main>
+      ) : (
+        <main className="main-layout">
+          <section className="intro-panel" aria-label="Artemus">
+            <div className="intro-content">
+              <h2>Planifica tu proyecto residencial y visualiza una propuesta 2D.</h2>
+            </div>
+            <div className="decor-grid" aria-hidden="true"><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
+          </section>
+
+          <section className="content-panel" aria-live="polite">
+            {notice && <p className="notice" role="alert">{notice}</p>}
+            {appState.kind === 'loading' && <p className="loading-state">Comprobando tu sesión…</p>}
+            {appState.kind === 'anonymous' && <AuthModal onAuthenticated={handleAuthenticated} />}
+          </section>
+        </main>
+      )}
     </div>
   );
 }
