@@ -1,4 +1,4 @@
-"""Domain errors used by the authentication controller and HTTP view."""
+"""Domain errors raised by the controllers and mapped to HTTP codes by the view."""
 
 from collections.abc import Mapping
 
@@ -15,6 +15,13 @@ class ErrorValidacion(Exception):
         self.campos = dict(campos) if campos is not None else None
 
 
-
 class ErrorAutenticacion(Exception):
     """Credentials or an existing session are invalid."""
+
+
+class ErrorPermiso(Exception):
+    """The signed-in user may not perform this action on the resource."""
+
+
+class ErrorNoEncontrado(Exception):
+    """The resource does not exist or is not visible to the signed-in user."""
