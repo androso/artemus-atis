@@ -1,4 +1,4 @@
-"""Composition root for the minimum auth application slice."""
+"""Composition root for the Artemus application."""
 
 from __future__ import annotations
 
@@ -7,17 +7,23 @@ from typing import Callable
 
 from src.controllers.auth_controller import AuthController
 from src.controllers.exceptions import ErrorValidacion
+from src.controllers.proyecto_controller import ProyectoController
+from src.controllers.terreno_controller import TerrenoController
 from src.models.conexion import ConexionBD
 from src.views.frm_login import FrmLogin
+from src.views.frm_terreno import FrmTerreno
 
 
 @dataclass
 class ArtemusAppContext:
-    """Dependencies shared by the HTTP server and the auth view."""
+    """Dependencies shared by the HTTP server and the views."""
 
     conexion_bd: ConexionBD
     auth_controller: AuthController
     frm_login: FrmLogin
+    proyecto_controller: ProyectoController
+    terreno_controller: TerrenoController
+    frm_terreno: FrmTerreno
 
     def cerrar(self) -> None:
         self.conexion_bd.cerrar()
@@ -34,10 +40,15 @@ def crear_aplicacion(
     except Exception:
         conexion_bd.cerrar()
         raise
+    proyecto_controller = ProyectoController(conexion_bd)
+    terreno_controller = TerrenoController(conexion_bd, proyecto_controller)
     return ArtemusAppContext(
         conexion_bd=conexion_bd,
         auth_controller=auth_controller,
         frm_login=FrmLogin(auth_controller),
+        proyecto_controller=proyecto_controller,
+        terreno_controller=terreno_controller,
+        frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
     )
 
 
