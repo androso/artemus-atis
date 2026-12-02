@@ -108,3 +108,20 @@ export interface EspacioInput {
   es_personalizado: boolean;
   planta_preferida: number;
 }
+
+export interface PreferenciasVivienda {
+  estilo: string;
+  numero_plantas: number;
+  estacionamientos: number;
+  ampliacion: boolean;
+  distribucion_niveles: Record<string, number>;
+}
+
+export type PreferenciasViviendaInput = PreferenciasVivienda;
+
+/** GET/PUT /api/proyectos/<id>/preferencias. */
+export interface PreferenciasViviendaResponse {
+  preferencias: PreferenciasVivienda | null;
+  estilos: string[];
+  espacios: EspacioRequerido[];
+}

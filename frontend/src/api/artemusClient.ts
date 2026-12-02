@@ -13,6 +13,9 @@ import type {
   EspacioZona,
   LoginInput,
   Orientacion,
+  PreferenciasVivienda,
+  PreferenciasViviendaInput,
+  PreferenciasViviendaResponse,
   RegistrationInput,
   SaveTerrenoResult,
   Terreno,
@@ -381,4 +384,62 @@ export async function updateEspacio(
 
 export async function deleteEspacio(proyectoId: string, espacioId: string): Promise<EspaciosResponse> {
   return parseEspaciosResponse(await requestJson('DELETE', espaciosPath(proyectoId, espacioId)));
+}
+
+function parsePreferencias(value: unknown): PreferenciasVivienda {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const { estilo, numero_plantas, estacionamientos, ampliacion, distribucion_niveles } = value;
+  if (
+    typeof estilo !== 'string' || estilo.trim() === '' ||
+    typeof numero_plantas !== 'number' || !Number.isInteger(numero_plantas) || numero_plantas < 1 || numero_plantas > 3 ||
+    typeof estacionamientos !== 'number' || !Number.isInteger(estacionamientos) || estacionamientos < 0 || estacionamientos > 10 ||
+    typeof ampliacion !== 'boolean' || !isRecord(distribucion_niveles)
+  ) {
+    throw invalidResponse();
+  }
+
+  const niveles: Record<string, number> = {};
+  for (const [espacioId, planta] of Object.entries(distribucion_niveles)) {
+    if (
+      espacioId.trim() === '' || typeof planta !== 'number' || !Number.isInteger(planta) ||
+      planta < 1 || planta > numero_plantas
+    ) {
+      throw invalidResponse();
+    }
+    niveles[espacioId] = planta;
+  }
+
+  return { estilo, numero_plantas, estacionamientos, ampliacion, distribucion_niveles: niveles };
+}
+
+function parsePreferenciasResponse(value: unknown): PreferenciasViviendaResponse {
+  const body = okBody(value);
+  if (!Array.isArray(body.estilos) || !Array.isArray(body.espacios)) {
+    throw invalidResponse();
+  }
+  const estilos: string[] = [];
+  for (const estilo of body.estilos) {
+    if (typeof estilo !== 'string' || estilo.trim() === '') {
+      throw invalidResponse();
+    }
+    estilos.push(estilo);
+  }
+  return {
+    preferencias: body.preferencias === null ? null : parsePreferencias(body.preferencias),
+    estilos,
+    espacios: body.espacios.map(parseEspacio),
+  };
+}
+
+export async function getPreferenciasVivienda(proyectoId: string): Promise<PreferenciasViviendaResponse> {
+  return parsePreferenciasResponse(await requestJson('GET', `${projectPath(proyectoId)}/preferencias`));
+}
+
+export async function savePreferenciasVivienda(
+  proyectoId: string,
+  input: PreferenciasViviendaInput,
+): Promise<PreferenciasViviendaResponse> {
+  return parsePreferenciasResponse(await requestJson('PUT', `${projectPath(proyectoId)}/preferencias`, input));
 }
