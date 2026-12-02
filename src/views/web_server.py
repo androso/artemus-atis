@@ -268,7 +268,10 @@ def create_server(
             except ErrorAutenticacion as exc:
                 self._send_error(HTTPStatus.UNAUTHORIZED, str(exc))
             except ErrorValidacion as exc:
-                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                payload: dict[str, object] = {"ok": False, "error": str(exc)}
+                if exc.campos:
+                    payload["campos"] = exc.campos
+                self._send_json(HTTPStatus.BAD_REQUEST, payload)
             except Exception:
                 self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Error interno del servidor.")
 

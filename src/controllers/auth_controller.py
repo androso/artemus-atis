@@ -231,10 +231,13 @@ class AuthController:
         if rol_normalizado not in ROLES_VALIDOS:
             errores["rol"] = "El rol debe ser PROPIETARIO o ARQUITECTO."
         if errores:
-            raise ErrorValidacion("Revise los datos de registro.")
+            raise ErrorValidacion("Revise los datos de registro.", campos=errores)
 
         if self._usuario_dao.obtener_por_correo(correo_normalizado):
-            raise ErrorValidacion("Ese correo ya está registrado.")
+            raise ErrorValidacion(
+                "Ese correo ya está registrado.",
+                campos={"correo": "Ese correo ya está registrado."},
+            )
 
         usuario_id = str(uuid.uuid4())
         usuario: dict[str, Any]
@@ -251,7 +254,10 @@ class AuthController:
                 )
                 token = self.emitir_jwt(usuario)
         except UsuarioDuplicadoError as exc:
-            raise ErrorValidacion("Ese correo ya está registrado.") from exc
+            raise ErrorValidacion(
+                "Ese correo ya está registrado.",
+                campos={"correo": "Ese correo ya está registrado."},
+            ) from exc
 
         return {
             "ok": True,
