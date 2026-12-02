@@ -48,10 +48,16 @@ Todas las rutas requieren una sesión activa. El propietario solo ve y modifica 
 | `POST /api/proyectos` | Crea un proyecto con `nombre` y `descripcion`. Solo para propietarios. |
 | `GET /api/proyectos/<id>` | Devuelve un proyecto. |
 | `DELETE /api/proyectos/<id>` | Elimina el proyecto y su terreno. Solo para su propietario. |
-| `GET /api/proyectos/<id>/terreno` | Devuelve el terreno, o `null` si aún no se registró. |
+| `GET /api/proyectos/<id>/terreno` | Devuelve el terreno (o `null` si aún no se registró) y `margen_consistencia`. |
 | `PUT /api/proyectos/<id>/terreno` | Registra o actualiza `frente`, `fondo`, `area_total`, `orientacion` y `retiro`. Solo para el propietario. |
 
-Si el área total difiere más de 15 % de frente × fondo, la API guarda el terreno como irregular y devuelve una `advertencia`. Los errores de validación responden 400 con el detalle de cada campo en `campos`.
+Reglas del terreno:
+
+- `frente` y `fondo` deben estar entre 1 y 1 000 m, y `area_total` entre 1 y 1 000 000 m². El `retiro` debe ser 0 o más, y menor que la mitad del lado más corto.
+- Si el área total difiere de frente × fondo más que `margen_consistencia` (15 % por defecto), la API guarda el terreno como irregular y devuelve una `advertencia`. El formulario toma el margen de la respuesta del `GET`, así que muestra el mismo aviso que el servidor.
+- `area_construible_planta` es una estimación: `(frente − 2·retiro) × (fondo − 2·retiro) × mín(1, área total ÷ (frente × fondo))`. En un terreno rectangular es el rectángulo que queda dentro del retiro. En un terreno irregular más pequeño que frente × fondo se reduce en la misma proporción, así que nunca supera el área total. Sin la forma real del terreno no hay un valor exacto.
+
+Los errores de validación responden 400 con el detalle de cada campo en `campos`.
 
 ### Agregar tablas a la base de datos
 
