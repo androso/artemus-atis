@@ -130,6 +130,23 @@ class EspacioDAO:
             ).fetchone()
         return self._normalizar(row) if row else None
 
+    def actualizar_plantas_preferidas(self, proyecto_id: str, distribucion_niveles: dict[str, int]) -> None:
+        """Update canonical room levels for this project only."""
+        if not distribucion_niveles:
+            return
+        with self._bd.bloqueo:
+            self._bd.obtener_conexion().executemany(
+                """
+                UPDATE espacios_requeridos
+                SET planta_preferida = ?
+                WHERE proyecto_id = ? AND espacio_id = ?
+                """,
+                [
+                    (nivel, proyecto_id, espacio_id)
+                    for espacio_id, nivel in distribucion_niveles.items()
+                ],
+            )
+
     def eliminar(self, espacio_id: str) -> bool:
         with self._bd.bloqueo:
             cursor = self._bd.obtener_conexion().execute(
