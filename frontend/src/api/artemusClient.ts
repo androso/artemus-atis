@@ -11,6 +11,7 @@ import type {
   RegistrationInput,
   SaveTerrenoResult,
   Terreno,
+  TerrenoConsulta,
   TerrenoInput,
 } from '../types/artemus';
 
@@ -249,9 +250,16 @@ export async function deleteArtemusProject(proyectoId: string): Promise<void> {
   okBody(await requestJson('DELETE', projectPath(proyectoId)));
 }
 
-export async function getTerreno(proyectoId: string): Promise<Terreno | null> {
+export async function getTerreno(proyectoId: string): Promise<TerrenoConsulta> {
   const body = okBody(await requestJson('GET', `${projectPath(proyectoId)}/terreno`));
-  return body.terreno === null ? null : parseTerreno(body.terreno);
+  const { margen_consistencia } = body;
+  if (typeof margen_consistencia !== 'number' || !(margen_consistencia >= 0 && margen_consistencia < 1)) {
+    throw invalidResponse();
+  }
+  return {
+    terreno: body.terreno === null ? null : parseTerreno(body.terreno),
+    margen_consistencia,
+  };
 }
 
 export async function saveTerreno(proyectoId: string, input: TerrenoInput): Promise<SaveTerrenoResult> {

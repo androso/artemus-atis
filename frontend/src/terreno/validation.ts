@@ -1,8 +1,16 @@
 import type { Orientacion, Terreno, TerrenoInput } from '../types/artemus';
 
-/** Same defaults as TerrenoController on the server. */
-export const MARGEN_CONSISTENCIA = 0.15;
+/** Same default as TerrenoController on the server. The consistency margin comes from the API. */
 export const RETIRO_DEFECTO = 1;
+
+type Medida = 'frente' | 'fondo' | 'area_total';
+
+/** Same realistic ranges as RANGOS in TerrenoController. */
+export const RANGOS: Record<Medida, { min: number; max: number; unidad: string }> = {
+  frente: { min: 1, max: 1_000, unidad: 'm' },
+  fondo: { min: 1, max: 1_000, unidad: 'm' },
+  area_total: { min: 1, max: 1_000_000, unidad: 'm²' },
+};
 
 export const ORIENTACIONES: ReadonlyArray<{ value: Orientacion; label: string }> = [
   { value: 'NORTE', label: 'Norte' },
@@ -31,11 +39,16 @@ export const EMPTY_TERRENO_FORM: TerrenoFormValues = {
   retiro: String(RETIRO_DEFECTO),
 };
 
-const LABELS: Record<'frente' | 'fondo' | 'area_total', string> = {
+const LABELS: Record<Medida, string> = {
   frente: 'el frente',
   fondo: 'el fondo',
   area_total: 'el área total',
 };
+
+/** 1000000 → '1 000 000', as the server writes it. */
+function formatInteger(value: number): string {
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
 
 /** Parse a measure typed with a dot or a comma as decimal separator. */
 export function parseMeasure(value: string): number | null {
@@ -68,8 +81,13 @@ export function suggestedArea(values: Pick<TerrenoFormValues, 'frente' | 'fondo'
   return frente !== null && fondo !== null && frente > 0 && fondo > 0 ? formatMeasure(frente * fondo) : '';
 }
 
-export function calcularAreaConstruible(frente: number, fondo: number, retiro: number): number {
-  return Math.max(0, (frente - 2 * retiro) * (fondo - 2 * retiro));
+/**
+ * Same estimate as TerrenoController.calcular_area_construible: the setback rectangle,
+ * scaled down when the plot is smaller than frente × fondo, so it never exceeds area_total.
+ */
+export function calcularAreaConstruible(frente: number, fondo: number, areaTotal: number, retiro: number): number {
+  const rectangulo = Math.max(0, (frente - 2 * retiro) * (fondo - 2 * retiro));
+  return rectangulo * Math.min(1, areaTotal / (frente * fondo));
 }
 
 /**
@@ -81,14 +99,16 @@ export function validateTerrenoForm(values: TerrenoFormValues): {
   input: TerrenoInput | null;
 } {
   const errors: TerrenoFieldErrors = {};
-  const measures: Partial<Record<'frente' | 'fondo' | 'area_total', number>> = {};
+  const measures: Partial<Record<Medida, number>> = {};
 
   for (const field of ['frente', 'fondo', 'area_total'] as const) {
     const number = parseMeasure(values[field]);
+    const { min, max, unidad } = RANGOS[field];
     if (number === null) {
       errors[field] = `Escribe ${LABELS[field]} en números.`;
-    } else if (number <= 0) {
-      errors[field] = `${LABELS[field].charAt(0).toUpperCase()}${LABELS[field].slice(1)} debe ser mayor que 0.`;
+    } else if (number < min || number > max) {
+      const label = `${LABELS[field].charAt(0).toUpperCase()}${LABELS[field].slice(1)}`;
+      errors[field] = `${label} debe estar entre ${formatInteger(min)} y ${formatInteger(max)} ${unidad}.`;
     } else {
       measures[field] = number;
     }
@@ -133,8 +153,8 @@ export function validateTerrenoForm(values: TerrenoFormValues): {
   };
 }
 
-/** True when the area differs from frente × fondo by more than the margin (AC2). */
-export function isAreaInconsistent(input: Pick<TerrenoInput, 'frente' | 'fondo' | 'area_total'>, margen = MARGEN_CONSISTENCIA): boolean {
+/** True when the area differs from frente × fondo by more than the server's margin (AC2). */
+export function isAreaInconsistent(input: Pick<TerrenoInput, 'frente' | 'fondo' | 'area_total'>, margen: number): boolean {
   const expected = input.frente * input.fondo;
   return Math.abs(input.area_total - expected) / expected > margen;
 }

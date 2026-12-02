@@ -59,6 +59,12 @@ export interface Terreno extends TerrenoInput {
   area_construible_planta: number;
 }
 
+/** GET /api/proyectos/<id>/terreno: the plot (or null) and the margin the server warns with. */
+export interface TerrenoConsulta {
+  terreno: Terreno | null;
+  margen_consistencia: number;
+}
+
 export interface SaveTerrenoResult {
   terreno: Terreno;
   advertencia: string | null;

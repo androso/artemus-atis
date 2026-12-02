@@ -61,11 +61,24 @@ describe('validación del terreno', () => {
     const { errors, input } = validateTerrenoForm({ ...EMPTY_TERRENO_FORM, frente: '0', fondo: 'abc' });
     expect(input).toBeNull();
     expect(errors).toEqual({
-      frente: 'El frente debe ser mayor que 0.',
+      frente: 'El frente debe estar entre 1 y 1 000 m.',
       fondo: 'Escribe el fondo en números.',
       area_total: 'Escribe el área total en números.',
       orientacion: 'Selecciona la orientación del frente.',
     });
+  });
+
+  it('rechaza medidas fuera del rango realista con los mismos mensajes que el servidor', () => {
+    const { errors, input } = validateTerrenoForm({ ...valid, frente: '1000,01', fondo: '0,5', area_total: '1000001' });
+    expect(input).toBeNull();
+    expect(errors).toEqual({
+      frente: 'El frente debe estar entre 1 y 1 000 m.',
+      fondo: 'El fondo debe estar entre 1 y 1 000 m.',
+      area_total: 'El área total debe estar entre 1 y 1 000 000 m².',
+    });
+    expect(validateTerrenoForm({ ...valid, frente: '1e-200' }).errors.frente).toBeDefined();
+    expect(validateTerrenoForm({ ...valid, frente: '1', fondo: '1', area_total: '1', retiro: '0' }).input).not.toBeNull();
+    expect(validateTerrenoForm({ ...valid, frente: '1000', fondo: '1000', area_total: '1000000' }).input).not.toBeNull();
   });
 
   it('acepta coma decimal y usa 1 m de retiro si se deja vacío', () => {
@@ -83,13 +96,19 @@ describe('validación del terreno', () => {
   it('sugiere frente × fondo como área y calcula el área construible', () => {
     expect(suggestedArea({ frente: '12.5', fondo: '20' })).toBe('250');
     expect(suggestedArea({ frente: '', fondo: '20' })).toBe('');
-    expect(calcularAreaConstruible(10, 20, 1)).toBe(144);
-    expect(calcularAreaConstruible(3, 20, 2)).toBe(0);
+    expect(calcularAreaConstruible(10, 20, 200, 1)).toBe(144);
+    expect(calcularAreaConstruible(3, 20, 60, 2)).toBe(0);
   });
 
-  it('marca como inconsistente un área que se aleja más de 15 % de frente × fondo (CA2)', () => {
-    expect(isAreaInconsistent({ frente: 10, fondo: 20, area_total: 225 })).toBe(false);
-    expect(isAreaInconsistent({ frente: 10, fondo: 20, area_total: 250 })).toBe(true);
+  it('reduce el área construible de un terreno irregular para que no supere su área total', () => {
+    expect(calcularAreaConstruible(10, 20, 100, 1)).toBe(72); // 144 × 100 / 200
+    expect(calcularAreaConstruible(10, 20, 250, 1)).toBe(144); // un área mayor no agranda el rectángulo
+  });
+
+  it('marca como inconsistente un área que se aleja más del margen del servidor (CA2)', () => {
+    expect(isAreaInconsistent({ frente: 10, fondo: 20, area_total: 225 }, 0.15)).toBe(false);
+    expect(isAreaInconsistent({ frente: 10, fondo: 20, area_total: 250 }, 0.15)).toBe(true);
+    expect(isAreaInconsistent({ frente: 10, fondo: 20, area_total: 250 }, 0.3)).toBe(false);
   });
 });
 
@@ -120,8 +139,8 @@ describe('cliente de proyectos y terreno', () => {
   });
 
   it('devuelve null si el proyecto aún no tiene terreno y elimina con DELETE', async () => {
-    stubFetch(jsonResponse({ ok: true, terreno: null }));
-    await expect(getTerreno('p-1')).resolves.toBeNull();
+    stubFetch(jsonResponse({ ok: true, terreno: null, margen_consistencia: 0.15 }));
+    await expect(getTerreno('p-1')).resolves.toEqual({ terreno: null, margen_consistencia: 0.15 });
 
     const fetchMock = stubFetch(jsonResponse({ ok: true, eliminado: true }));
     await expect(deleteArtemusProject('p/1')).resolves.toBeUndefined();
@@ -129,8 +148,18 @@ describe('cliente de proyectos y terreno', () => {
   });
 
   it('rechaza una respuesta de terreno con forma inválida', async () => {
-    stubFetch(jsonResponse({ ok: true, terreno: { ...terreno, orientacion: 'NORESTE' } }));
+    stubFetch(jsonResponse({ ok: true, terreno: { ...terreno, orientacion: 'NORESTE' }, margen_consistencia: 0.15 }));
     await expect(getTerreno('p-1')).rejects.toThrow('La respuesta del servidor no es válida.');
+  });
+
+  it('toma el margen de consistencia del servidor y rechaza uno ausente o inválido', async () => {
+    stubFetch(jsonResponse({ ok: true, terreno, margen_consistencia: 0.3 }));
+    await expect(getTerreno('p-1')).resolves.toEqual({ terreno, margen_consistencia: 0.3 });
+
+    for (const margen of [undefined, '0.15', 1.5, -0.1]) {
+      stubFetch(jsonResponse({ ok: true, terreno, margen_consistencia: margen }));
+      await expect(getTerreno('p-1')).rejects.toThrow('La respuesta del servidor no es válida.');
+    }
   });
 
   it('expone los errores por campo del servidor (campos)', async () => {

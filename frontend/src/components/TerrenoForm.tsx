@@ -4,7 +4,6 @@ import { ArtemusApiError, getTerreno, saveTerreno } from '../api/artemusClient';
 import type { ArtemusProject, Terreno } from '../types/artemus';
 import {
   EMPTY_TERRENO_FORM,
-  MARGEN_CONSISTENCIA,
   ORIENTACIONES,
   calcularAreaConstruible,
   formatMeasure,
@@ -51,6 +50,8 @@ function areaWasTyped(values: TerrenoFormValues): boolean {
 export default function TerrenoForm({ project, readOnly }: TerrenoFormProps) {
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [saved, setSaved] = useState<Terreno | null>(null);
+  // Set from the server on load, before the form renders: the warning uses the same margin as the save.
+  const [margen, setMargen] = useState(0);
   const [values, setValues] = useState<TerrenoFormValues>(EMPTY_TERRENO_FORM);
   const [areaTyped, setAreaTyped] = useState(false);
   const [errors, setErrors] = useState<TerrenoFieldErrors>({});
@@ -62,10 +63,11 @@ export default function TerrenoForm({ project, readOnly }: TerrenoFormProps) {
     let isActive = true;
     setLoadState('loading');
     getTerreno(project.proyecto_id)
-      .then((terreno) => {
+      .then(({ terreno, margen_consistencia }) => {
         if (!isActive) return;
         const initial = terreno ? terrenoToFormValues(terreno) : EMPTY_TERRENO_FORM;
         setSaved(terreno);
+        setMargen(margen_consistencia);
         setValues(initial);
         setAreaTyped(areaWasTyped(initial));
         setLoadState('ready');
@@ -136,7 +138,7 @@ export default function TerrenoForm({ project, readOnly }: TerrenoFormProps) {
   }
 
   const buildableArea = preview
-    ? calcularAreaConstruible(preview.frente, preview.fondo, preview.retiro)
+    ? calcularAreaConstruible(preview.frente, preview.fondo, preview.area_total, preview.retiro)
     : saved?.area_construible_planta ?? null;
 
   function fieldProps(field: Exclude<TerrenoField, 'orientacion'>) {
@@ -215,10 +217,10 @@ export default function TerrenoForm({ project, readOnly }: TerrenoFormProps) {
         </div>
       </fieldset>
 
-      {!readOnly && preview && isAreaInconsistent(preview) && !outcome && (
+      {!readOnly && preview && isAreaInconsistent(preview, margen) && !outcome && (
         <p className="banner banner-warning">
           <TriangleAlert size={16} aria-hidden="true" />
-          El área difiere más de {Math.round(MARGEN_CONSISTENCIA * 100)}% de frente × fondo. Se guardará como terreno irregular.
+          El área difiere más de {Math.round(margen * 100)}% de frente × fondo. Se guardará como terreno irregular.
         </p>
       )}
       {outcome && (
