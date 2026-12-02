@@ -24,6 +24,10 @@ from src.controllers.exceptions import (
 
 COOKIE_NAME = "artemus_session"
 RUTA_PROYECTO = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})(?P<terreno>/terreno)?")
+RUTA_ESPACIOS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios")
+RUTA_ESPACIO = re.compile(
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
+)
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -223,8 +227,60 @@ def create_server(
             return sesion["usuario"]
 
         def _dispatch_proyectos(self, method: str, path: str) -> None:
-            """Routes under /api/proyectos (US-02). Domain errors reach _dispatch."""
+            """Routes under /api/proyectos (US-02/US-03). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
+
+            match_espacio = RUTA_ESPACIO.fullmatch(path)
+            if match_espacio is not None:
+                proyecto_id = match_espacio["proyecto_id"]
+                espacio_id = match_espacio["espacio_id"]
+                frm_espacios = self._server.context.frm_espacios
+                if method == "PUT":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_espacios.editar_espacio(
+                        self._usuario_actual(), proyecto_id, espacio_id, payload
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if method == "DELETE":
+                    if not self._check_mutation(permit_empty_body=True):
+                        return
+                    if self.headers.get("Content-Length", "0") != "0":
+                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
+                        return
+                    result = frm_espacios.eliminar_espacio(
+                        self._usuario_actual(), proyecto_id, espacio_id
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
+            match_espacios = RUTA_ESPACIOS.fullmatch(path)
+            if match_espacios is not None:
+                proyecto_id = match_espacios["proyecto_id"]
+                frm_espacios = self._server.context.frm_espacios
+                if method == "GET":
+                    result = frm_espacios.listar_espacios(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if method == "POST":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_espacios.agregar_espacio(
+                        self._usuario_actual(), proyecto_id, payload
+                    )
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
 
             if path == "/api/proyectos":
                 if method == "GET":
