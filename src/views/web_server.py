@@ -1,10 +1,11 @@
-"""Standard-library HTTP server for the Artemus authentication API."""
+"""Standard-library HTTP server for the Artemus API (auth, projects and plots)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import threading
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -13,10 +14,16 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
-from src.controllers.exceptions import ErrorAutenticacion, ErrorValidacion
+from src.controllers.exceptions import (
+    ErrorAutenticacion,
+    ErrorNoEncontrado,
+    ErrorPermiso,
+    ErrorValidacion,
+)
 
 
 COOKIE_NAME = "artemus_session"
+RUTA_PROYECTO = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})(?P<terreno>/terreno)?")
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -210,6 +217,69 @@ def create_server(
         def _api_path(self) -> str:
             return urlsplit(self.path).path
 
+        def _usuario_actual(self) -> dict[str, object]:
+            """Return the signed-in user, or raise ErrorAutenticacion (HTTP 401)."""
+            sesion = self._server.context.frm_login.obtener_sesion_actual(self._cookie_token())
+            return sesion["usuario"]
+
+        def _dispatch_proyectos(self, method: str, path: str) -> None:
+            """Routes under /api/proyectos (US-02). Domain errors reach _dispatch."""
+            frm_terreno = self._server.context.frm_terreno
+
+            if path == "/api/proyectos":
+                if method == "GET":
+                    self._send_json(HTTPStatus.OK, frm_terreno.listar_proyectos(self._usuario_actual()))
+                    return
+                if method == "POST":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_terreno.crear_proyecto(self._usuario_actual(), payload)
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
+            match = RUTA_PROYECTO.fullmatch(path)
+            if match is None:
+                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
+                return
+            proyecto_id = match["proyecto_id"]
+
+            if match["terreno"]:
+                if method == "GET":
+                    result = frm_terreno.consultar_terreno(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if method == "PUT":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_terreno.guardar_terreno(self._usuario_actual(), proyecto_id, payload)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
+            if method == "GET":
+                result = frm_terreno.obtener_proyecto(self._usuario_actual(), proyecto_id)
+                self._send_json(HTTPStatus.OK, result)
+                return
+            if method == "DELETE":
+                if not self._check_mutation(permit_empty_body=True):
+                    return
+                if self.headers.get("Content-Length", "0") != "0":
+                    self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
+                    return
+                result = frm_terreno.eliminar_proyecto(self._usuario_actual(), proyecto_id)
+                self._send_json(HTTPStatus.OK, result)
+                return
+            self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+
         def _dispatch(self, method: str) -> None:
             path = self._api_path()
             try:
@@ -264,9 +334,18 @@ def create_server(
                 if path.startswith("/api/auth/"):
                     self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
                     return
+
+                if path == "/api/proyectos" or path.startswith("/api/proyectos/"):
+                    self._dispatch_proyectos(method, path)
+                    return
+
                 self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
             except ErrorAutenticacion as exc:
                 self._send_error(HTTPStatus.UNAUTHORIZED, str(exc))
+            except ErrorPermiso as exc:
+                self._send_error(HTTPStatus.FORBIDDEN, str(exc))
+            except ErrorNoEncontrado as exc:
+                self._send_error(HTTPStatus.NOT_FOUND, str(exc))
             except ErrorValidacion as exc:
                 payload: dict[str, object] = {"ok": False, "error": str(exc)}
                 if exc.campos:

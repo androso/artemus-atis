@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -33,6 +34,14 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_usuario_id
     ON auth_sessions(usuario_id);
 """
+
+# Model modules that own a schema fragment (an ``ESQUEMA_SQL`` constant).
+# They run after SCHEMA_SQL, in this order: list a module after the modules
+# whose tables it references. Add each new story's module at the end.
+MODULOS_ESQUEMA: tuple[str, ...] = (
+    "proyecto_dao",
+    "terreno_dao",
+)
 
 
 class ConexionBD:
@@ -71,9 +80,13 @@ class ConexionBD:
         return self._conn
 
     def inicializar_esquema(self) -> None:
-        """Create the auth tables if they do not exist yet."""
+        """Create the auth tables and each module's tables if they do not exist yet."""
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            for nombre in MODULOS_ESQUEMA:
+                # Imported here: the DAO modules import ConexionBD from this module.
+                modulo = importlib.import_module(f".{nombre}", __package__)
+                self._conn.executescript(modulo.ESQUEMA_SQL)
 
     @contextmanager
     def transaccion(self) -> Iterator[sqlite3.Connection]:

@@ -37,6 +37,19 @@ const INITIAL_VALUES: AuthFormValues = {
   rol: 'PROPIETARIO',
 };
 
+const AUTH_FIELDS: readonly AuthField[] = ['nombre_completo', 'correo', 'contrasena'];
+
+/** Keep the server's per-field errors (`campos`) that belong to this form. */
+function pickAuthFieldErrors(campos: Record<string, string>): AuthFieldErrors {
+  const errors: AuthFieldErrors = {};
+  for (const field of AUTH_FIELDS) {
+    if (campos[field]) {
+      errors[field] = campos[field];
+    }
+  }
+  return errors;
+}
+
 function getErrorMessage(error: unknown): string {
   if (error instanceof ArtemusApiError) {
     return error.message;
@@ -106,6 +119,9 @@ export default function AuthModal({ onAuthenticated }: AuthModalProps) {
         onAuthenticated(session);
       }
     } catch (error: unknown) {
+      if (error instanceof ArtemusApiError) {
+        setFieldErrors(pickAuthFieldErrors(error.campos));
+      }
       setServerError(getErrorMessage(error));
     } finally {
       setIsSubmitting(false);
