@@ -65,6 +65,30 @@ class TestUS02TerrenoController(unittest.TestCase):
         )
         self.assertIsNone(self._terreno_guardado())
 
+    def test_rechaza_medidas_fuera_del_rango_realista_y_no_guarda(self) -> None:
+        # Extreme values used to divide by 0 (1e-200² underflows) or return inf (1e200²).
+        for campo, valor in (
+            ("frente", 0.999), ("frente", 1000.01), ("frente", 1e-200), ("frente", 1e200),
+            ("fondo", 0.5), ("fondo", 1001),
+            ("area_total", 0.99), ("area_total", 1_000_001), ("area_total", 1e300),
+        ):
+            with self.subTest(campo=campo, valor=valor):
+                self.assertEqual(self._campos_con_error(**{campo: valor}), {campo})
+        self.assertIsNone(self._terreno_guardado())
+
+    def test_mensaje_de_rango_indica_los_limites(self) -> None:
+        with self.assertRaises(ErrorValidacion) as contexto:
+            self._registrar(frente=2000, area_total=0)
+        campos = contexto.exception.campos or {}
+        self.assertEqual(campos["frente"], "El frente debe estar entre 1 y 1 000 m.")
+        self.assertEqual(campos["area_total"], "El área total debe estar entre 1 y 1 000 000 m².")
+
+    def test_acepta_los_limites_del_rango(self) -> None:
+        self.assertEqual(self._registrar(frente=1, fondo=1, area_total=1, retiro=0)["terreno"]["frente"], 1.0)
+        grande = self._registrar(frente=1000, fondo=1000, area_total=1_000_000)
+        self.assertIsNone(grande["advertencia"])
+        self.assertEqual(grande["terreno"]["area_construible_planta"], 996_004.0)  # 998 × 998
+
     def test_rechaza_valores_que_no_son_numeros(self) -> None:
         for valor in ("abc", "", None, True, float("nan"), float("inf"), [10]):
             with self.subTest(valor=valor):
@@ -99,6 +123,23 @@ class TestUS02TerrenoController(unittest.TestCase):
         self.assertIn("25%", resultado["advertencia"])
         self.assertIn("irregular", resultado["advertencia"])
         self.assertEqual(self._terreno_guardado()["area_total"], 250.0)
+        # A larger area does not grow the setback rectangle: still (10 − 2) × (20 − 2).
+        self.assertEqual(resultado["terreno"]["area_construible_planta"], 144.0)
+
+    def test_area_construible_de_un_terreno_irregular_no_supera_su_area_total(self) -> None:
+        # Review case: 10 × 20 m with only 100 m² used to give 144 m² buildable.
+        resultado = self._registrar(area_total=100)
+        self.assertIn("irregular", resultado["advertencia"])
+        self.assertEqual(resultado["terreno"]["area_construible_planta"], 72.0)  # 144 × 100 / 200
+        self.assertEqual(self._terreno_guardado()["area_construible_planta"], 72.0)
+
+    def test_area_construible_nunca_supera_el_area_total(self) -> None:
+        for frente, fondo, area_total, retiro in (
+            (10, 20, 100, 1), (10, 20, 1, 0), (1, 1000, 1000, 0), (37.5, 12.2, 300, 0.4), (1000, 1000, 1, 0),
+        ):
+            with self.subTest(frente=frente, fondo=fondo, area_total=area_total, retiro=retiro):
+                area = TerrenoController.calcular_area_construible(frente, fondo, area_total, retiro)
+                self.assertLessEqual(area, area_total)
 
     def test_margen_de_consistencia_es_configurable(self) -> None:
         tolerante = TerrenoController(
@@ -106,6 +147,11 @@ class TestUS02TerrenoController(unittest.TestCase):
         )
         resultado = tolerante.registrar_terreno(self.proyecto_id, self.duena, **{**TERRENO_REGULAR, "area_total": 250})
         self.assertIsNone(resultado["advertencia"])
+        # The form reads the margin from the server instead of hardcoding it.
+        self.assertEqual(tolerante.obtener_terreno(self.proyecto_id, self.duena)["margen_consistencia"], 0.30)
+        self.assertEqual(
+            self.ctx.terreno_controller.obtener_terreno(self.proyecto_id, self.duena)["margen_consistencia"], 0.15
+        )
         with self.assertRaises(ValueError):
             TerrenoController(self.ctx.conexion_bd, self.ctx.proyecto_controller, margen_consistencia=1.5)
 
@@ -281,7 +327,7 @@ class TestUS02TerrenoHTTP(unittest.TestCase):
 
         ruta_terreno = f"/api/proyectos/{proyecto_id}/terreno"
         status, body, _ = self._request("GET", ruta_terreno, cookie=self.duena)
-        self.assertEqual((status, body), (200, {"ok": True, "terreno": None}))
+        self.assertEqual((status, body), (200, {"ok": True, "terreno": None, "margen_consistencia": 0.15}))
 
         status, body, _ = self._request(
             "PUT", ruta_terreno, {"frente": 0, "fondo": 20, "area_total": 200}, self.duena
@@ -289,6 +335,14 @@ class TestUS02TerrenoHTTP(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body["error"], "Revise los datos del terreno.")
         self.assertEqual(set(body["campos"]), {"frente", "orientacion"})
+
+        # Out-of-range measures are a 400 with nothing saved, never a 500 or an Infinity in the JSON.
+        status, body, _ = self._request(
+            "PUT", ruta_terreno, {**TERRENO_REGULAR, "frente": 1e-200, "fondo": 1e200}, self.duena
+        )
+        self.assertEqual((status, set(body["campos"])), (400, {"frente", "fondo"}))
+        status, body, _ = self._request("GET", ruta_terreno, cookie=self.duena)
+        self.assertIsNone(body["terreno"])
 
         status, body, _ = self._request("PUT", ruta_terreno, {**TERRENO_REGULAR, "area_total": 260}, self.duena)
         self.assertEqual(status, 200)

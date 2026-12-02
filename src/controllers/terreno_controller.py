@@ -18,12 +18,25 @@ ORIENTACIONES_VALIDAS = ("NORTE", "SUR", "ESTE", "OESTE")
 MARGEN_CONSISTENCIA_DEFECTO = 0.15
 RETIRO_DEFECTO = 1.0
 
+# Realistic ranges for a residential plot. They also keep frente × fondo away from
+# float underflow and overflow, so later arithmetic never divides by 0 or yields inf.
+RANGOS = {
+    "frente": (1.0, 1_000.0, "m"),
+    "fondo": (1.0, 1_000.0, "m"),
+    "area_total": (1.0, 1_000_000.0, "m²"),
+}
+
 _ETIQUETAS = {
     "frente": "el frente",
     "fondo": "el fondo",
     "area_total": "el área total",
     "retiro": "el retiro",
 }
+
+
+def _formato_entero(numero: float) -> str:
+    """1000000 → '1 000 000' (a space never reads as a decimal separator)."""
+    return f"{numero:,.0f}".replace(",", " ")
 
 
 def _a_numero(valor: Any) -> float | None:
@@ -58,9 +71,15 @@ class TerrenoController:
         self._margen_consistencia = margen_consistencia
 
     @staticmethod
-    def calcular_area_construible(frente: float, fondo: float, retiro: float) -> float:
-        """Buildable area per floor once the setback is removed from every side."""
-        return max(0.0, (frente - 2 * retiro) * (fondo - 2 * retiro))
+    def calcular_area_construible(frente: float, fondo: float, area_total: float, retiro: float) -> float:
+        """Estimated buildable area per floor once the setback is removed from every side.
+
+        Without the plot's real shape there is no exact value. The setback rectangle
+        (frente − 2·retiro) × (fondo − 2·retiro) is scaled by area_total / (frente × fondo)
+        when the plot is smaller than that rectangle, so the result never exceeds area_total.
+        """
+        rectangulo = max(0.0, (frente - 2 * retiro) * (fondo - 2 * retiro))
+        return rectangulo * min(1.0, area_total / (frente * fondo))
 
     def registrar_terreno(
         self,
@@ -78,10 +97,14 @@ class TerrenoController:
         medidas: dict[str, float] = {}
         for campo, valor in (("frente", frente), ("fondo", fondo), ("area_total", area_total)):
             numero = _a_numero(valor)
+            minimo, maximo, unidad = RANGOS[campo]
             if numero is None:
                 errores[campo] = f"Ingrese un valor numérico para {_ETIQUETAS[campo]}."
-            elif numero <= 0:
-                errores[campo] = f"{_ETIQUETAS[campo].capitalize()} debe ser mayor que 0."
+            elif not minimo <= numero <= maximo:
+                errores[campo] = (
+                    f"{_ETIQUETAS[campo].capitalize()} debe estar entre "
+                    f"{_formato_entero(minimo)} y {_formato_entero(maximo)} {unidad}."
+                )
             else:
                 medidas[campo] = numero
 
@@ -126,7 +149,12 @@ class TerrenoController:
     def obtener_terreno(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
         self._proyectos.verificar_acceso(proyecto_id, usuario)
         terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
-        return {"ok": True, "terreno": self._con_area_construible(terreno) if terreno else None}
+        return {
+            "ok": True,
+            "terreno": self._con_area_construible(terreno) if terreno else None,
+            # The form warns with the same margin the server applies on save.
+            "margen_consistencia": self._margen_consistencia,
+        }
 
     def _advertencia_consistencia(self, frente: float, fondo: float, area_total: float) -> str | None:
         """Warn when the area is too far from frente × fondo; the plot is still saved."""
@@ -141,5 +169,7 @@ class TerrenoController:
         )
 
     def _con_area_construible(self, terreno: dict[str, Any]) -> dict[str, Any]:
-        area = self.calcular_area_construible(terreno["frente"], terreno["fondo"], terreno["retiro"])
+        area = self.calcular_area_construible(
+            terreno["frente"], terreno["fondo"], terreno["area_total"], terreno["retiro"]
+        )
         return {**terreno, "area_construible_planta": round(area, 2)}
