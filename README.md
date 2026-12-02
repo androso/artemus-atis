@@ -6,6 +6,48 @@
 
 ---
 
+## Ejecutar el registro y el inicio de sesión
+
+1. Inicia la API con Python 3 desde la raíz del repositorio.
+
+   ```sh
+   python -m src.views.web_server --port 8000 --db artemus.db
+   ```
+
+2. En otra terminal con Node.js 22 o 24, instala las dependencias de la interfaz e inicia Vite.
+
+   ```sh
+   npm --prefix frontend ci
+   npm --prefix frontend run dev
+   ```
+
+3. Abre la dirección que muestra Vite. Registra una cuenta como propietario o arquitecto. Al iniciar sesión, Artemus abre el panel del rol asociado a la cuenta.
+
+Para probar las cuentas de demostración, agrega `--seed-demo` al comando de la API y usa una base de datos local. El formulario ofrece acceso directo a ambas cuentas.
+
+### API de autenticación
+
+| Método y ruta | Resultado |
+|---|---|
+| `POST /api/auth/register` | Crea una cuenta e inicia la sesión. |
+| `POST /api/auth/login` | Inicia la sesión con correo y contraseña. |
+| `GET /api/auth/me` | Devuelve el usuario y la ruta de su panel si tiene una sesión activa. |
+| `POST /api/auth/logout` | Revoca la sesión actual y borra la cookie. |
+
+La API guarda el JWT en una cookie `HttpOnly` con `SameSite`. La sesión se cierra tras 60 minutos sin actividad autenticada en la API o al alcanzar siete días de vigencia.
+
+Para servir la API por HTTPS, configura `ARTEMUS_COOKIE_SECURE=1` y un secreto persistente de al menos 32 bytes en `ARTEMUS_JWT_SECRET`. Sirve la interfaz y la API en el mismo origen. La API puede restaurar sesiones activas tras reiniciarse si conserva la base de datos y el secreto.
+
+### Ejecutar las pruebas
+
+```sh
+python -m unittest discover -s tests -v
+npm --prefix frontend test
+npm --prefix frontend run build
+```
+
+---
+
 ## 1. Descripción del Producto
 
 **Artemus** es una aplicación web interactiva de diseño y distribución arquitectónica residencial en dos dimensiones (2D). Permite a propietarios y arquitectos ingresar dimensiones de terreno, definir el programa arquitectónico residencial y registrar preferencias estéticas y funcionales para generar de manera automatizada propuestas conceptuales de layouts habitables, iterar sobre alternativas, aceptar una propuesta y exportarla a formatos profesionales (PDF y DXF), incorporando una etapa formal de revisión técnica por arquitectos colegiados.

@@ -1,0 +1,324 @@
+"""Standard-library HTTP server for the Artemus authentication API."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import threading
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable
+from urllib.parse import urlsplit
+
+from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
+from src.controllers.exceptions import ErrorAutenticacion, ErrorValidacion
+
+
+COOKIE_NAME = "artemus_session"
+MAX_BODY_BYTES = 32 * 1024
+DEFAULT_ALLOWED_ORIGINS = {
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+}
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _normalize_origin(origin: str) -> str | None:
+    try:
+        parsed = urlsplit(origin)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    host_display = f"[{host}]" if ":" in host else host
+    default_port = 80 if parsed.scheme == "http" else 443
+    netloc = host_display if port in {None, default_port} else f"{host_display}:{port}"
+    return f"{parsed.scheme}://{netloc}"
+
+
+def _configured_origins(origins: list[str] | tuple[str, ...] | None) -> set[str]:
+    if origins is not None:
+        values = origins
+    else:
+        configured = os.environ.get("ARTEMUS_ALLOWED_ORIGINS", "")
+        values = [value.strip() for value in configured.split(",") if value.strip()]
+        if not values:
+            values = list(DEFAULT_ALLOWED_ORIGINS)
+    return {normalized for value in values if (normalized := _normalize_origin(value))}
+
+
+class _ArtemusHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        request_handler: type[BaseHTTPRequestHandler],
+        context: ArtemusAppContext,
+        cookie_secure: bool,
+        allowed_origins: set[str],
+    ) -> None:
+        self.context = context
+        self.cookie_secure = cookie_secure
+        self.allowed_origins = allowed_origins
+        self._context_closed = False
+        super().__init__(address, request_handler)
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            if not self._context_closed:
+                self._context_closed = True
+                self.context.cerrar()
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    db_path: str = "artemus.db",
+    jwt_secret: str | bytes | None = None,
+    cookie_secure: bool | None = None,
+    allowed_origins: list[str] | tuple[str, ...] | None = None,
+    reloj: Callable[[], float] | None = None,
+) -> ThreadingHTTPServer:
+    """Build and bind the auth server; ``port=0`` selects an available port."""
+    context = crear_aplicacion(db_path=db_path, jwt_secret=jwt_secret, reloj=reloj)
+    secure_cookie = _truthy(os.environ.get("ARTEMUS_COOKIE_SECURE")) if cookie_secure is None else cookie_secure
+    trusted_origins = _configured_origins(allowed_origins)
+
+    class ArtemusRequestHandler(BaseHTTPRequestHandler):
+        server_version = "ArtemusAuth/1.0"
+        sys_version = ""
+
+        @property
+        def _server(self) -> _ArtemusHTTPServer:
+            return self.server  # type: ignore[return-value]
+
+        def log_message(self, format: str, *args: object) -> None:
+            # Avoid logging request paths or cookie-bearing request metadata.
+            return
+
+        def _send_json(
+            self,
+            status: HTTPStatus,
+            payload: dict[str, object],
+            set_cookie: str | None = None,
+        ) -> None:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if set_cookie is not None:
+                self.send_header("Set-Cookie", set_cookie)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_error(self, status: HTTPStatus, error: str) -> None:
+            self._send_json(status, {"ok": False, "error": error})
+
+        def _trusted_mutation_origin(self) -> bool:
+            fetch_site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+            if fetch_site == "cross-site":
+                return False
+            origin_header = self.headers.get("Origin")
+            if origin_header is None:
+                # Non-browser clients do not send Origin; JSON is still required below.
+                return True
+            normalized_origin = _normalize_origin(origin_header.strip())
+            if normalized_origin is None:
+                return False
+            if normalized_origin in self._server.allowed_origins:
+                return True
+            host_header = self.headers.get("Host", "").strip().lower()
+            if not host_header or "/" in host_header or "@" in host_header:
+                return False
+            origin = urlsplit(normalized_origin)
+            return origin.netloc.lower() == host_header
+
+        def _check_mutation(self, permit_empty_body: bool = False) -> bool:
+            if not self._trusted_mutation_origin():
+                self._send_error(HTTPStatus.FORBIDDEN, "Origen de solicitud no permitido.")
+                return False
+            content_length = self.headers.get("Content-Length", "0")
+            if not content_length.isdigit():
+                self._send_error(HTTPStatus.BAD_REQUEST, "Longitud de solicitud inválida.")
+                return False
+            if int(content_length) > MAX_BODY_BYTES:
+                self._send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "La solicitud excede el tamaño permitido.")
+                return False
+            if self.headers.get("Transfer-Encoding"):
+                self._send_error(HTTPStatus.BAD_REQUEST, "Transfer-Encoding no es compatible.")
+                return False
+            if permit_empty_body and int(content_length) == 0:
+                return True
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                self._send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type debe ser application/json.")
+                return False
+            return True
+
+        def _read_json(self, permit_empty_body: bool = False) -> dict[str, object] | None:
+            content_length = int(self.headers.get("Content-Length", "0"))
+            if permit_empty_body and content_length == 0:
+                return None
+            raw = self.rfile.read(content_length)
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo debe contener JSON válido.")
+                return None
+            if not isinstance(payload, dict):
+                self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo JSON debe ser un objeto.")
+                return None
+            return payload
+
+        def _cookie_token(self) -> str | None:
+            raw_cookie = self.headers.get("Cookie", "")
+            try:
+                cookies = SimpleCookie()
+                cookies.load(raw_cookie)
+                morsel = cookies.get(COOKIE_NAME)
+                return morsel.value if morsel else None
+            except Exception:
+                return None
+
+        def _session_cookie(self, token: str, clear: bool = False) -> str:
+            value = "" if clear else token
+            parts = [f"{COOKIE_NAME}={value}", "Path=/", "HttpOnly", "SameSite=Strict"]
+            if clear:
+                parts.append("Max-Age=0")
+            if self._server.cookie_secure:
+                parts.append("Secure")
+            return "; ".join(parts)
+
+        def _api_path(self) -> str:
+            return urlsplit(self.path).path
+
+        def _dispatch(self, method: str) -> None:
+            path = self._api_path()
+            try:
+                if path == "/api/auth/register" and method == "POST":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = self._server.context.frm_login.registrar_usuario(payload)
+                    token = str(result.pop("token"))
+                    self._send_json(
+                        HTTPStatus.CREATED,
+                        result,
+                        set_cookie=self._session_cookie(token),
+                    )
+                    return
+
+                if path == "/api/auth/login" and method == "POST":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = self._server.context.frm_login.iniciar_sesion(payload)
+                    token = str(result.pop("token"))
+                    self._send_json(HTTPStatus.OK, result, set_cookie=self._session_cookie(token))
+                    return
+
+                if path == "/api/auth/logout" and method == "POST":
+                    if not self._check_mutation(permit_empty_body=True):
+                        return
+                    payload = self._read_json(permit_empty_body=True)
+                    if self.headers.get("Content-Length", "0") != "0" and payload is None:
+                        return
+                    if payload not in (None, {}):
+                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de logout debe estar vacío.")
+                        return
+                    self._server.context.frm_login.cerrar_sesion(self._cookie_token())
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True},
+                        set_cookie=self._session_cookie("", clear=True),
+                    )
+                    return
+
+                if path == "/api/auth/me" and method == "GET":
+                    result = self._server.context.frm_login.obtener_sesion_actual(self._cookie_token())
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if path.startswith("/api/auth/"):
+                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    return
+                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
+            except ErrorAutenticacion as exc:
+                self._send_error(HTTPStatus.UNAUTHORIZED, str(exc))
+            except ErrorValidacion as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception:
+                self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Error interno del servidor.")
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
+
+        def do_PUT(self) -> None:
+            self._dispatch("PUT")
+
+        def do_PATCH(self) -> None:
+            self._dispatch("PATCH")
+
+        def do_DELETE(self) -> None:
+            self._dispatch("DELETE")
+
+    try:
+        return _ArtemusHTTPServer(
+            (host, port),
+            ArtemusRequestHandler,
+            context,
+            cookie_secure=secure_cookie,
+            allowed_origins=trusted_origins,
+        )
+    except Exception:
+        context.cerrar()
+        raise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Servidor HTTP de autenticación Artemus.")
+    parser.add_argument("--host", default="127.0.0.1", help="Dirección de escucha (predeterminado: 127.0.0.1).")
+    parser.add_argument("--port", type=int, default=8000, help="Puerto HTTP (predeterminado: 8000).")
+    parser.add_argument("--db", default="artemus.db", help="Ruta del archivo SQLite.")
+    parser.add_argument("--seed-demo", action="store_true", help="Crear las dos cuentas demo de forma idempotente.")
+    args = parser.parse_args()
+
+    server = create_server(host=args.host, port=args.port, db_path=args.db)
+    try:
+        if args.seed_demo:
+            poblar_datos_demo(server.context)
+        print(f"Artemus auth API escuchando en http://{args.host}:{server.server_address[1]}")
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

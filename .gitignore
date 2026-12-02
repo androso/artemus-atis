@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+/artemus.db
+/artemus.db-shm
+/artemus.db-wal
+/.coverage
