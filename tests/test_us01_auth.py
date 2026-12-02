@@ -140,6 +140,20 @@ class TestUS01AuthHTTP(unittest.TestCase):
         self.assertEqual(set(response), {"ok", "error"})
         self.assertNotIn("traceback", response["error"].casefold())
 
+    def _assert_validation_fields(
+        self,
+        response: dict[str, Any],
+        expected_fields: set[str],
+    ) -> None:
+        self.assertEqual(response.get("ok"), False)
+        self.assertEqual(response.get("error"), "Revise los datos de registro.")
+        self.assertEqual(set(response), {"ok", "error", "campos"})
+        fields = response["campos"]
+        self.assertIsInstance(fields, dict)
+        assert isinstance(fields, dict)
+        self.assertEqual(set(fields), expected_fields)
+        self.assertTrue(all(isinstance(message, str) and message for message in fields.values()))
+
     def _assert_session_cookie(self, headers: dict[str, str]) -> str:
         self.assertIn("set-cookie", headers)
         parsed_cookie = SimpleCookie()
@@ -191,20 +205,22 @@ class TestUS01AuthHTTP(unittest.TestCase):
         )
 
         cases = [
-            ("invalid email", email, "Artemus2026!", "PROPIETARIO")
+            ("invalid email", "Test User", email, "Artemus2026!", "PROPIETARIO", {"correo"})
             for email in invalid_emails
         ] + [
-            ("weak password", "valid@example.com", password, "PROPIETARIO")
+            ("weak password", "Test User", "valid@example.com", password, "PROPIETARIO", {"contrasena"})
             for password in weak_passwords
-        ] + [("invalid role", "valid@example.com", "Artemus2026!", "ADMIN")]
+        ] + [
+            ("invalid role", "Test User", "valid@example.com", "Artemus2026!", "ADMIN", {"rol"}),
+        ]
 
-        for label, email, password, role in cases:
+        for label, name, email, password, role, expected_fields in cases:
             with self.subTest(case=label, value=email if label == "invalid email" else password):
                 status, response, _ = self._request(
                     "POST",
                     "/api/auth/register",
                     {
-                        "nombre_completo": "Test User",
+                        "nombre_completo": name,
                         "correo": email,
                         "contrasena": password,
                         "rol": role,
@@ -212,7 +228,7 @@ class TestUS01AuthHTTP(unittest.TestCase):
                     cookie_values={},
                 )
                 self.assertEqual(status, 400)
-                self._assert_auth_error(response)
+                self._assert_validation_fields(response, expected_fields)
 
     def test_duplicate_email_is_rejected_case_insensitively(self) -> None:
         status, _, _ = self._request(
@@ -240,7 +256,14 @@ class TestUS01AuthHTTP(unittest.TestCase):
             cookie_values={},
         )
         self.assertEqual(status, 400)
-        self._assert_auth_error(response)
+        self.assertEqual(
+            response,
+            {
+                "ok": False,
+                "error": "Ese correo ya está registrado.",
+                "campos": {"correo": "Ese correo ya está registrado."},
+            },
+        )
 
     def test_malformed_json_returns_a_client_error(self) -> None:
         status, response, _ = self._request(
