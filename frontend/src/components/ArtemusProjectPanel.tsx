@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { ArtemusProject } from '../types/artemus';
+import EspaciosPanel from './EspaciosPanel';
 import TerrenoForm from './TerrenoForm';
 
 interface ArtemusProjectPanelProps {
@@ -8,10 +10,10 @@ interface ArtemusProjectPanelProps {
   onBack: () => void;
 }
 
-/** Project stages. Only "Terreno" (US-02) exists; later stories enable the rest. */
+/** Project stages currently available in the workspace. */
 const STAGES = [
   { id: 'terreno', label: '1. Terreno', enabled: true },
-  { id: 'espacios', label: '2. Espacios', enabled: false },
+  { id: 'espacios', label: '2. Espacios', enabled: true },
   { id: 'preferencias', label: '3. Preferencias', enabled: false },
   { id: 'resumen', label: '4. Resumen', enabled: false },
   { id: 'propuesta', label: '5. Propuesta 2D', enabled: false },
@@ -19,6 +21,8 @@ const STAGES = [
 ] as const;
 
 export default function ArtemusProjectPanel({ project, readOnly, onBack }: ArtemusProjectPanelProps) {
+  const [activeStage, setActiveStage] = useState<'terreno' | 'espacios'>('terreno');
+
   return (
     <section className="workspace-card" aria-labelledby="project-title">
       <button className="button button-quiet back-button" type="button" onClick={onBack}>
@@ -36,17 +40,24 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack }: Artem
           <button
             key={stage.id}
             type="button"
-            className={stage.id === 'terreno' ? 'stage-tab active' : 'stage-tab'}
-            aria-current={stage.id === 'terreno' ? 'step' : undefined}
+            className={stage.id === activeStage ? 'stage-tab active' : 'stage-tab'}
+            aria-current={stage.id === activeStage ? 'step' : undefined}
             disabled={!stage.enabled}
             title={stage.enabled ? undefined : 'Disponible próximamente'}
+            onClick={() => {
+              if (stage.id === 'terreno' || stage.id === 'espacios') {
+                setActiveStage(stage.id);
+              }
+            }}
           >
             {stage.label}
           </button>
         ))}
       </nav>
 
-      <TerrenoForm project={project} readOnly={readOnly} />
+      {activeStage === 'terreno'
+        ? <TerrenoForm project={project} readOnly={readOnly} />
+        : <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />}
     </section>
   );
 }

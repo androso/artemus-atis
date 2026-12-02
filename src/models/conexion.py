@@ -41,6 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_sessions_usuario_id
 MODULOS_ESQUEMA: tuple[str, ...] = (
     "proyecto_dao",
     "terreno_dao",
+    "espacio_dao",
 )
 
 
