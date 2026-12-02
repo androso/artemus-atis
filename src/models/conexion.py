@@ -42,6 +42,7 @@ MODULOS_ESQUEMA: tuple[str, ...] = (
     "proyecto_dao",
     "terreno_dao",
     "espacio_dao",
+    "preferencias_dao",
 )
 
 

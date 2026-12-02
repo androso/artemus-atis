@@ -28,6 +28,7 @@ RUTA_ESPACIOS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/
 RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
+RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -229,6 +230,28 @@ def create_server(
         def _dispatch_proyectos(self, method: str, path: str) -> None:
             """Routes under /api/proyectos (US-02/US-03). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
+
+            match_preferencias = RUTA_PREFERENCIAS.fullmatch(path)
+            if match_preferencias is not None:
+                proyecto_id = match_preferencias["proyecto_id"]
+                frm_espacios = self._server.context.frm_espacios
+                if method == "GET":
+                    result = frm_espacios.obtener_preferencias(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if method == "PUT":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_espacios.guardar_preferencias(
+                        self._usuario_actual(), proyecto_id, payload
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
 
             match_espacio = RUTA_ESPACIO.fullmatch(path)
             if match_espacio is not None:

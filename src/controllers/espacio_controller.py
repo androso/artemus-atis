@@ -9,6 +9,7 @@ from typing import Any
 
 from src.models.conexion import ConexionBD
 from src.models.espacio_dao import EspacioDAO
+from src.models.preferencias_dao import PreferenciasDAO
 from src.models.terreno_dao import TerrenoDAO
 
 from .exceptions import ErrorNoEncontrado, ErrorValidacion
@@ -85,6 +86,7 @@ class EspacioController:
     ) -> None:
         self._bd = conexion_bd
         self._espacios = EspacioDAO(conexion_bd)
+        self._preferencias = PreferenciasDAO(conexion_bd)
         self._terrenos = TerrenoDAO(conexion_bd)
         self._proyectos = proyecto_controller or ProyectoController(conexion_bd)
 
@@ -120,6 +122,7 @@ class EspacioController:
         area_deseada: Any,
         es_personalizado: Any,
         planta_preferida: Any,
+        maximo_nivel: int = 3,
     ) -> tuple[str, str, int, float, bool, int]:
         errores: dict[str, str] = {}
 
@@ -153,8 +156,8 @@ class EspacioController:
             personalizado_valor = es_personalizado
 
         planta_valor = _a_entero(planta_preferida)
-        if planta_valor is None or not 1 <= planta_valor <= 3:
-            errores["planta_preferida"] = "La planta preferida debe ser un entero entre 1 y 3."
+        if planta_valor is None or not 1 <= planta_valor <= maximo_nivel:
+            errores["planta_preferida"] = f"La planta preferida debe ser un entero entre 1 y {maximo_nivel}."
 
         catalogo = _CATALOGO_POR_TIPO.get(tipo_limpio.casefold()) if tipo_limpio else None
         if catalogo is not None:
@@ -201,13 +204,15 @@ class EspacioController:
         advertencia: str | None = None
 
         if terreno is not None:
+            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
+            numero_plantas = preferencias["numero_plantas"] if preferencias is not None else 1
             area_maxima_construible = round(
                 TerrenoController.calcular_area_construible(
                     terreno["frente"],
                     terreno["fondo"],
                     terreno["area_total"],
                     terreno["retiro"],
-                ),
+                ) * numero_plantas,
                 2,
             )
             if area_total_solicitada > area_maxima_construible:
@@ -246,8 +251,10 @@ class EspacioController:
     ) -> dict[str, Any]:
         with self._bd.transaccion():
             self._verificar_proyecto(proyecto_id, usuario, solo_propietario=True)
+            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
+            maximo_nivel = preferencias["numero_plantas"] if preferencias is not None else 3
             tipo_v, zona_v, cantidad_v, area_v, personalizado_v, planta_v = self._validar_datos_espacio(
-                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida
+                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida, maximo_nivel
             )
             self._espacios.crear(
                 espacio_id=str(uuid.uuid4()),
@@ -280,8 +287,10 @@ class EspacioController:
                 raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
             if es_personalizado is None:
                 es_personalizado = existente["es_personalizado"]
+            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
+            maximo_nivel = preferencias["numero_plantas"] if preferencias is not None else 3
             tipo_v, zona_v, cantidad_v, area_v, personalizado_v, planta_v = self._validar_datos_espacio(
-                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida
+                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida, maximo_nivel
             )
             self._espacios.actualizar(
                 espacio_id=espacio_id,

@@ -8,6 +8,7 @@ from typing import Callable
 from src.controllers.auth_controller import AuthController
 from src.controllers.espacio_controller import EspacioController
 from src.controllers.exceptions import ErrorValidacion
+from src.controllers.preferencias_controller import PreferenciasController
 from src.controllers.proyecto_controller import ProyectoController
 from src.controllers.terreno_controller import TerrenoController
 from src.models.conexion import ConexionBD
@@ -24,6 +25,7 @@ class ArtemusAppContext:
     auth_controller: AuthController
     frm_login: FrmLogin
     espacio_controller: EspacioController
+    preferencias_controller: PreferenciasController
     frm_espacios: FrmEspacios
     proyecto_controller: ProyectoController
     terreno_controller: TerrenoController
@@ -46,13 +48,15 @@ def crear_aplicacion(
         raise
     proyecto_controller = ProyectoController(conexion_bd)
     terreno_controller = TerrenoController(conexion_bd, proyecto_controller)
+    preferencias_controller = PreferenciasController(conexion_bd, proyecto_controller)
     espacio_controller = EspacioController(conexion_bd, proyecto_controller)
     return ArtemusAppContext(
         conexion_bd=conexion_bd,
         auth_controller=auth_controller,
         frm_login=FrmLogin(auth_controller),
         espacio_controller=espacio_controller,
-        frm_espacios=FrmEspacios(espacio_controller),
+        preferencias_controller=preferencias_controller,
+        frm_espacios=FrmEspacios(espacio_controller, preferencias_controller),
         proyecto_controller=proyecto_controller,
         terreno_controller=terreno_controller,
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),

@@ -193,6 +193,28 @@ button { color: inherit; }
 .espacios-load-error .notice { width: 100%; }
 .espacios-server-error { margin: 0; }
 
+/* Home preferences (US-04) */
+.preferencias-panel { display: flex; flex-direction: column; gap: 18px; }
+.preferencias-header h2, .preferencias-panel > h2 { margin: 7px 0; font: 700 21px/1.2 Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: -.035em; }
+.preferencias-header .eyebrow, .preferencias-panel > .eyebrow { margin: 0; }
+.preferencias-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.preferencias-checkbox { min-height: 63px; justify-content: center; padding: 10px 13px; border: 1px solid var(--line); border-radius: 7px; background: #fafbf8; }
+.preferencias-checkbox input { width: 17px; height: 17px; accent-color: var(--green); }
+.distribution-section { margin-top: 18px; padding: 0 15px 7px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.distribution-section .spaces-list-heading { padding-inline: 0; }
+.distribution-section .spaces-list-heading h3 { margin: 0; font-size: 14px; }
+.distribution-section .spaces-list-heading p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.distribution-list { display: flex; flex-direction: column; }
+.distribution-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid #edf0e9; }
+.distribution-space-name { font-size: 12px; font-weight: 600; }
+.distribution-row select { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid #dfe3da; border-radius: 7px; background: #fff; color: var(--ink); font-size: 12px; }
+.distribution-row select:focus { border-color: #75927a; outline: 0; box-shadow: 0 0 0 3px rgba(92, 132, 100, .12); }
+.distribution-row select[aria-invalid="true"] { border-color: #c65b51; }
+.distribution-row .field-error { grid-column: 1 / -1; }
+.preferencias-load-error { display: grid; justify-items: center; gap: 10px; }
+.preferencias-load-error .notice { width: 100%; }
+.preferencias-server-error { margin: 0; }
+
 @media (max-width: 900px) {
   .main-layout { width: min(620px, calc(100% - 40px)); grid-template-columns: 1fr; gap: 30px; margin-top: 28px; }
   .intro-panel { min-height: 295px; padding: 25px; }
@@ -229,4 +251,5 @@ button { color: inherit; }
   .space-form-grid { grid-template-columns: 1fr; }
   .space-editor-actions { flex-wrap: wrap; }
   .spaces-table { min-width: 620px; }
+  .distribution-row { grid-template-columns: 1fr; gap: 7px; }
 }

@@ -5,13 +5,38 @@ from __future__ import annotations
 from typing import Any
 
 from src.controllers.espacio_controller import EspacioController
+from src.controllers.preferencias_controller import PreferenciasController
 
 
 class FrmEspacios:
     """Maps HTTP request data and users to space controller operations."""
 
-    def __init__(self, espacio_controller: EspacioController) -> None:
+    def __init__(
+        self,
+        espacio_controller: EspacioController,
+        preferencias_controller: PreferenciasController,
+    ) -> None:
         self._espacio_controller = espacio_controller
+        self._preferencias_controller = preferencias_controller
+
+    def obtener_preferencias(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
+        return self._preferencias_controller.obtener_preferencias(proyecto_id, usuario)
+
+    def guardar_preferencias(
+        self,
+        usuario: dict[str, Any],
+        proyecto_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._preferencias_controller.guardar_preferencias(
+            proyecto_id=proyecto_id,
+            usuario=usuario,
+            estilo=payload.get("estilo"),
+            numero_plantas=payload.get("numero_plantas"),
+            estacionamientos=payload.get("estacionamientos"),
+            ampliacion=payload.get("ampliacion"),
+            distribucion_niveles=payload.get("distribucion_niveles"),
+        )
 
     def listar_espacios(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
         return self._espacio_controller.listar_espacios(proyecto_id, usuario)
