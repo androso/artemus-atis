@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,10 @@ from src.controllers.layout_engine import (
     es_bano,
     generar_geometria_2d,
     rectangulo_construible,
+    validar_accesos,
     validar_geometria,
 )
+from src.controllers import propuesta_controller
 from src.controllers.propuesta_controller import es_dormitorio
 from src.controllers.terreno_controller import TerrenoController
 from src.models.usuario_dao import UsuarioDAO
@@ -377,6 +380,46 @@ class TestMotorGeometria(unittest.TestCase):
         fila = balance["detalle"][0]
         self.assertEqual(set(fila), {"id", "nombre", "zona", "planta", "area_solicitada", "area_obtenida", "diferencia"})
 
+    def test_terreno_pequeno_de_tres_plantas_da_acceso_a_todo(self) -> None:
+        """Reviewer's case: a 6 × 7 m plot left a 0.43 m bathroom with no door."""
+        terreno = {"frente": 6, "fondo": 7, "area_total": 42, "retiro": 1, "orientacion": "NORTE"}
+        espacios = [
+            _espacio(1, "Sala", "social", 1, 18),
+            _espacio(2, "Dormitorio Principal", "privada", 1, 9, planta=3),
+            _espacio(3, "Baño Completo", "servicio", 1, 3, planta=3),
+        ]
+        for variante in range(4):
+            with self.subTest(variante=variante):
+                geometria = generar_geometria_2d(terreno, espacios, _preferencias(numero_plantas=3), variante)
+
+                self._verificar(terreno, geometria)
+                self.assertEqual(validar_accesos(geometria["espacios"], geometria["puertas"]), [])
+                bano = next(e for e in geometria["espacios"] if e["tipo"] == "Baño Completo")
+                self.assertGreaterEqual(min(bano["ancho"], bano["alto"]), 0.9)
+                self.assertAlmostEqual(bano["area_obtenida"], 3, delta=0.05)
+
+    def test_validar_accesos_detecta_espacios_aislados(self) -> None:
+        geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias(numero_plantas=2))
+        self.assertEqual(validar_accesos(geometria["espacios"], geometria["puertas"]), [])
+
+        # Without the passages the corridors, and the rooms on them, are cut off.
+        sin_pasos = [p for p in geometria["puertas"] if p["tipo"] != "paso"]
+        aislados = validar_accesos(geometria["espacios"], sin_pasos)
+        self.assertTrue(aislados)
+        self.assertEqual({c["tipo"] for c in aislados}, {"SIN_ACCESO"})
+        self.assertIn("Pasillo", {c["nombre"] for c in aislados})
+
+        sin_entrada = [p for p in geometria["puertas"] if not p["principal"]]
+        self.assertEqual([c["tipo"] for c in validar_accesos(geometria["espacios"], sin_entrada)], ["SIN_ENTRADA"])
+
+    def test_validar_geometria_rechaza_recintos_inservibles(self) -> None:
+        bano = {"id": "b", "nombre": "Baño", "planta": 1, "x": 1, "y": 1, "ancho": 0.43, "alto": 2.6}
+        pasillo = {**bano, "id": "p", "nombre": "Pasillo", "es_circulacion": True, "x": 2, "ancho": 1.2}
+
+        conflictos = validar_geometria([bano, pasillo], 10, 20, 1)
+
+        self.assertEqual([(c["tipo"], c["espacio_id"]) for c in conflictos], [("DIMENSION_INVALIDA", "b")])
+
     def test_validar_geometria_detecta_conflictos(self) -> None:
         base = {"planta": 1, "nombre": "A", "id": "a"}
         espacios = [
@@ -649,6 +692,26 @@ class TestUS05PropuestaHTTP(unittest.TestCase):
         self.assertEqual(geometria["numero_plantas"], 2)
         self.assertEqual({e["planta"] for e in geometria["espacios"] if e["zona"] == "privada"}, {2})
         self.assertEqual(sorted(e["planta"] for e in geometria["espacios"] if e["tipo"] == "Escalera"), [1, 2])
+
+    def test_rechaza_sin_guardar_si_algun_espacio_queda_sin_acceso(self) -> None:
+        """Access is checked before storing, whatever the engine returns."""
+        self._preparar_proyecto()
+        generar_real = propuesta_controller.generar_geometria_2d
+
+        def sin_pasos(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            geometria = generar_real(*args, **kwargs)
+            geometria["puertas"] = [p for p in geometria["puertas"] if p["tipo"] != "paso"]
+            return geometria
+
+        with mock.patch.object(propuesta_controller, "generar_geometria_2d", sin_pasos):
+            status, body = self._generar()
+
+        self.assertEqual(status, 422, body)
+        self.assertIn("no tiene acceso desde la entrada", body["error"])
+        self.assertIn("SIN_ACCESO", {c["tipo"] for c in body["detalles"]["conflictos"]})
+        self.assertEqual(self._contar("propuestas"), 0)
+        self.assertEqual(self._contar("versiones_layout"), 0)
+        self.assertEqual(self._estado_proyecto(), "BORRADOR")
 
     def test_area_minima_habitable(self) -> None:
         self._preparar_proyecto()
