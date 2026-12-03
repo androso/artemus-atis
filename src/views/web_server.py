@@ -29,6 +29,10 @@ RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
+RUTA_PROPUESTAS = re.compile(
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuestas"
+    r"(?:/(?P<version_id>[A-Za-z0-9-]{1,64}))?"
+)
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -228,8 +232,38 @@ def create_server(
             return sesion["usuario"]
 
         def _dispatch_proyectos(self, method: str, path: str) -> None:
-            """Routes under /api/proyectos (US-02/US-03). Domain errors reach _dispatch."""
+            """Routes under /api/proyectos (US-02 to US-05). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
+
+            match_propuestas = RUTA_PROPUESTAS.fullmatch(path)
+            if match_propuestas is not None:
+                proyecto_id = match_propuestas["proyecto_id"]
+                version_id = match_propuestas["version_id"]
+                frm_propuesta = self._server.context.frm_propuesta
+                if version_id is not None:
+                    if method == "GET":
+                        result = frm_propuesta.obtener_version(self._usuario_actual(), proyecto_id, version_id)
+                        self._send_json(HTTPStatus.OK, result)
+                        return
+                elif method == "GET":
+                    result = frm_propuesta.consultar_propuestas(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                elif method == "POST":
+                    # Generation reads everything from the stored project: the body is empty or {}.
+                    if not self._check_mutation(permit_empty_body=True):
+                        return
+                    payload = self._read_json(permit_empty_body=True)
+                    if self.headers.get("Content-Length", "0") != "0" and payload is None:
+                        return
+                    if payload not in (None, {}):
+                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de la generación debe estar vacío.")
+                        return
+                    result = frm_propuesta.generar_propuesta(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
 
             match_preferencias = RUTA_PREFERENCIAS.fullmatch(path)
             if match_preferencias is not None:
