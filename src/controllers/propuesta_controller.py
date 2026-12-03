@@ -144,7 +144,7 @@ class PropuestaController:
         with self._bd.transaccion():
             self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
             propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
-            pendiente_revision = bool(propuesta and propuesta["estado"] == ESTADO_PENDIENTE_REVISION)
+            tiene_aceptada = bool(propuesta and self._version_dao.obtener_aceptada(propuesta["propuesta_id"]))
             terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
             espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
             preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
@@ -207,13 +207,13 @@ class PropuestaController:
                 propuesta = self._propuesta_dao.crear(
                     str(uuid.uuid4()), proyecto_id, "BORRADOR", datetime.now(timezone.utc).isoformat()
                 )
-            elif not pendiente_revision:
+            elif not tiene_aceptada:
                 self._propuesta_dao.actualizar_estado(propuesta["propuesta_id"], "BORRADOR")
                 propuesta["estado"] = "BORRADOR"
             geometria["firma_requisitos"] = self._firma_requisitos(terreno, espacios, preferencias)
             geometria["version_mayor"], geometria["version_menor"] = mayor, 0
             version = self._guardar_version(propuesta, geometria)
-            if not pendiente_revision:
+            if not tiene_aceptada:
                 self._proyecto_dao.actualizar_estado(proyecto_id, ESTADO_PROYECTO_CON_PROPUESTA)
             return self._respuesta(
                 propuesta, version, f"Propuesta generada. Se creó la versión {version['codigo_version']}."

@@ -19,6 +19,7 @@ class ErrorValidacion(Exception):
     ) -> None:
         super().__init__(mensaje)
         self.campos = dict(campos) if campos is not None else None
+        self.errores_campos = self.campos
         self.detalles = dict(detalles) if detalles is not None else None
 
 
@@ -43,3 +44,7 @@ class ErrorPermiso(Exception):
 
 class ErrorNoEncontrado(Exception):
     """The resource does not exist or is not visible to the signed-in user."""
+
+
+class ErrorAutorizacion(ErrorPermiso):
+    """The current role cannot issue technical verdicts (HTTP 403)."""

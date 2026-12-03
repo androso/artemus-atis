@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { LogOut, Ruler } from 'lucide-react';
 import AuthModal from './components/AuthModal';
 import ProjectsPanel from './components/ProjectsPanel';
+import Dashboard from './components/Dashboard';
 import { ArtemusApiError, getCurrentSession, logoutArtemus } from './api/artemusClient';
 import type { AuthSession } from './types/artemus';
 
@@ -96,6 +97,7 @@ export default function App() {
       {appState.kind === 'authenticated' ? (
         <main className="workspace-layout">
           {notice && <p className="notice" role="alert">{notice}</p>}
+          {appState.session.usuario.rol === 'PROPIETARIO' && <Dashboard key={appState.session.usuario.usuario_id} />}
           <ProjectsPanel key={appState.session.usuario.usuario_id} session={appState.session} />
         </main>
       ) : (

@@ -1,5 +1,25 @@
 # Artemus App — Sistema de Distribución de Vivienda 2D
 
+### US-09 — Revisión por arquitecto
+
+La pestaña **6. Revisión** abre automáticamente para arquitectos. Consolida terreno,
+espacios, preferencias, versión aceptada e historial; permite inspeccionar el plano y
+descargar PDF/DXF. Solo un arquitecto puede emitir `APROBADO` o `REQUIERE_AJUSTES`
+sobre una versión `ACEPTADA`. Requerir ajustes exige al menos 20 caracteres de
+observaciones, sin espacios exteriores. El dictamen, los estados de proyecto y
+propuesta y la notificación al propietario se guardan en una sola transacción.
+
+Rutas autenticadas: `GET /api/proyectos/<id>/auditoria`,
+`POST /api/proyectos/<id>/revision`, `GET /api/notificaciones` y
+`POST /api/notificaciones/<nid>/leer`. El servidor obtiene el destinatario desde la
+sesión y no permite leer notificaciones de otras cuentas. El propietario recibe
+tarjetas de notificaciones pendientes y puede marcarlas como leídas.
+
+`tests/test_web_e2e.py` ejecuta US-01 a US-10 contra HTTP real en un puerto efímero,
+incluyendo edición geométrica, restauración, aceptación, ambas descargas y revisión.
+`tests/test_architecture.py` verifica las dependencias entre capas y que el SQL
+permanezca en los modelos.
+
 > **Proyecto Integrador ATIS — Universidad de Oriente (UNIVO)**  
 > **Ciclo 02/2026 — Planificación Ágil (Sprint 0), Modelado UML y Arquitectura en Capas**  
 > **Tablero de GitHub Projects:** [Artemus App — ATIS Capstone](https://github.com/users/androso/projects/9)

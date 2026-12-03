@@ -1,3 +1,4 @@
+import type { FichaAuditoria, RevisionTecnica, NotificacionArtemus } from '../types/artemus';
 import type {
   ArtemusProject,
   ArtemusRole,
@@ -928,4 +929,42 @@ export function conflictosDe(error: unknown): ConflictoEspacial[] {
     }
     return [conflicto];
   });
+}
+
+
+function parseRevision(value: unknown): RevisionTecnica {
+  if (!isRecord(value) || !['APROBADO', 'REQUIERE_AJUSTES'].includes(String(value.decision)) ||
+      !['revision_id', 'version_id', 'arquitecto_id', 'arquitecto_nombre', 'comentarios_tecnicos', 'fecha_revision'].every(k => typeof value[k] === 'string')) throw invalidResponse();
+  return value as unknown as RevisionTecnica;
+}
+
+export async function getFichaAuditoria(projectId: string): Promise<FichaAuditoria> {
+  const b = okBody(await requestJson('GET', `${projectPath(projectId)}/auditoria`));
+  if (b.terreno !== null && (!isRecord(b.terreno) || !isFiniteNumber(b.terreno.area_construible))) throw invalidResponse();
+  return {
+    proyecto: parseProject(b.proyecto),
+    terreno: b.terreno === null ? null : { ...parseTerreno(b.terreno), area_construible: (b.terreno as Record<string, number>).area_construible },
+    espacios: parseArray(b.espacios, parseEspacio),
+    preferencias: b.preferencias === null ? null : parsePreferencias(b.preferencias),
+    propuesta: b.propuesta === null ? null : parsePropuestaRegistro(b.propuesta),
+    version_aceptada: b.version_aceptada === null ? null : parseVersion(b.version_aceptada),
+    revisiones: parseArray(b.revisiones, parseRevision),
+  };
+}
+
+export async function submitRevision(projectId: string, input: { decision: RevisionTecnica['decision']; comentarios_tecnicos: string; version_id: string }): Promise<RevisionTecnica> {
+  return parseRevision(okBody(await requestJson('POST', `${projectPath(projectId)}/revision`, input)).revision);
+}
+
+export async function listNotificaciones(): Promise<NotificacionArtemus[]> {
+  const b = okBody(await requestJson('GET', '/api/notificaciones'));
+  return parseArray(b.notificaciones, value => {
+    if (!isRecord(value) || typeof value.leida !== 'boolean' ||
+      !['notificacion_id', 'usuario_id', 'proyecto_id', 'mensaje', 'fecha_creacion'].every(k => typeof value[k] === 'string')) throw invalidResponse();
+    return value as unknown as NotificacionArtemus;
+  });
+}
+
+export async function markNotificationRead(id: string): Promise<void> {
+  okBody(await requestJson('POST', `/api/notificaciones/${encodeURIComponent(id)}/leer`, {}));
 }

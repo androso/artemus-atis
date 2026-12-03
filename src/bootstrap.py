@@ -9,6 +9,7 @@ from src.controllers.auth_controller import AuthController
 from src.controllers.espacio_controller import EspacioController
 from src.controllers.exceptions import ErrorValidacion
 from src.controllers.preferencias_controller import PreferenciasController
+from src.controllers.revision_controller import RevisionController
 from src.controllers.propuesta_controller import PropuestaController
 from src.controllers.exportacion_controller import ExportacionController
 from src.controllers.proyecto_controller import ProyectoController
@@ -72,7 +73,7 @@ def crear_aplicacion(
         terreno_controller=terreno_controller,
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
         propuesta_controller=propuesta_controller,
-        frm_generador_layout=FrmGeneradorLayout(propuesta_controller, ExportacionController(conexion_bd)),
+        frm_generador_layout=FrmGeneradorLayout(propuesta_controller, ExportacionController(conexion_bd), RevisionController(conexion_bd)),
     )
 
 
