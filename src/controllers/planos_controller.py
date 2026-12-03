@@ -6,16 +6,11 @@ import re
 import uuid
 from typing import Any
 
-from backend.db import (
-    PLAN_TYPES,
-    UNIT_SYSTEMS,
-    PlanDatabase,
-    PlanValidationError,
-    make_default_plan_data,
-    utc_now_iso,
-    validate_plan,
-)
-from backend.seed import seed_initial_plans
+from src.controllers.exportacion_planos import generate_plan_pdf
+from src.controllers.planos_seed import seed_initial_plans
+from src.controllers.planos_validation import PLAN_TYPES, UNIT_SYSTEMS, PlanValidationError, validate_plan
+from src.models.planos_dao import PlanosDAO
+from src.models.planos_data import make_default_plan_data, utc_now_iso
 from src.controllers.exceptions import (
     ErrorAutenticacion,
     ErrorConflictoPlan,
@@ -35,7 +30,7 @@ _PLAN_FILTERS = {"all", "single", "project"}
 class PlanosController:
     """Account-scoped plan service with role-aware sharing and revision checks."""
 
-    def __init__(self, plan_db: PlanDatabase, conexion_bd: ConexionBD, seed: bool = True) -> None:
+    def __init__(self, plan_db: PlanosDAO, conexion_bd: ConexionBD, seed: bool = True) -> None:
         self._db = plan_db
         self._users = UsuarioDAO(conexion_bd)
         self._seed = seed
@@ -57,9 +52,48 @@ class PlanosController:
             raise ErrorAutenticacion("La sesión no identifica a una cuenta válida.")
         return user_id
 
-    def _asegurar_semillas(self, user_id: str) -> None:
+    def seed_initial_plans(self, user_id: str) -> None:
+        """Seed example plans for one account when seeding is enabled."""
         if self._seed:
             seed_initial_plans(self._db, user_id)
+
+    def generar_pdf(self, plan: Any, options: dict[str, Any] | None = None) -> bytes:
+        """Validate and render a free plan as a PDF document."""
+        validated = self._validar_datos(plan)
+        opciones = {} if options is None else options
+        if not isinstance(opciones, dict):
+            raise ErrorValidacion("Las opciones de exportación no son válidas.")
+
+        campos_permitidos = {
+            "paperSize", "blackAndWhite", "includeDimensions", "includeLabels",
+            "includeSchedule", "floorId",
+        }
+        if set(opciones) - campos_permitidos:
+            raise ErrorValidacion("Las opciones de exportación contienen campos no permitidos.")
+        if "paperSize" in opciones and opciones["paperSize"] not in {"A4", "letter"}:
+            raise ErrorValidacion(
+                "El tamaño de papel no es válido.",
+                campos={"paperSize": "Debe ser 'A4' o 'letter'."},
+            )
+        for field in ("blackAndWhite", "includeDimensions", "includeLabels", "includeSchedule"):
+            if field in opciones and not isinstance(opciones[field], bool):
+                raise ErrorValidacion(
+                    "Las opciones de exportación no son válidas.",
+                    campos={field: "Debe ser booleano."},
+                )
+        floor_id = opciones.get("floorId")
+        if floor_id is not None and (
+            not isinstance(floor_id, str)
+            or not any(floor["id"] == floor_id for floor in validated["floors"])
+        ):
+            raise ErrorValidacion(
+                "La planta solicitada no existe.",
+                campos={"floorId": "Seleccione una planta del plano."},
+            )
+        return generate_plan_pdf(validated, opciones)
+
+    def _asegurar_semillas(self, user_id: str) -> None:
+        self.seed_initial_plans(user_id)
 
     def _cuenta_por_correo(self, correo: Any) -> dict[str, Any]:
         email = self._normalizar_correo(correo)

@@ -53,8 +53,17 @@ MODULOS_ESQUEMA: tuple[str, ...] = (
 class ConexionBD:
     """Owns a shared, thread-safe SQLite connection and its transaction boundary."""
 
-    def __init__(self, db_path: str | Path = "artemus.db") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = "artemus.db",
+        *,
+        timeout: float = 5.0,
+        esquema_base: str = SCHEMA_SQL,
+        modulos_esquema: tuple[str, ...] = MODULOS_ESQUEMA,
+    ) -> None:
         self.db_path = str(db_path)
+        self._esquema_base = esquema_base
+        self._modulos_esquema = modulos_esquema
         if self.db_path != ":memory:":
             Path(self.db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
 
@@ -64,6 +73,7 @@ class ConexionBD:
             self.db_path,
             check_same_thread=False,
             isolation_level=None,
+            timeout=timeout,
         )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -86,10 +96,11 @@ class ConexionBD:
         return self._conn
 
     def inicializar_esquema(self) -> None:
-        """Create the auth tables and each module's tables if they do not exist yet."""
+        """Create the configured base schema and module tables if they do not exist."""
         with self._lock:
-            self._conn.executescript(SCHEMA_SQL)
-            for nombre in MODULOS_ESQUEMA:
+            if self._esquema_base:
+                self._conn.executescript(self._esquema_base)
+            for nombre in self._modulos_esquema:
                 # Imported here: the DAO modules import ConexionBD from this module.
                 modulo = importlib.import_module(f".{nombre}", __package__)
                 self._conn.executescript(modulo.ESQUEMA_SQL)

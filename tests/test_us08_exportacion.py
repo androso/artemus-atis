@@ -153,7 +153,7 @@ class TestDescargas(layout._ServidorPropuestaHTTP):
         directorio = self.enterContext(TemporaryDirectory())
         self.exports = Path(directorio) / "exports"
         with patch("src.bootstrap.ExportacionController",
-                   side_effect=lambda bd: ExportacionController(bd, self.exports)):
+                   side_effect=lambda bd, exports="exports": ExportacionController(bd, self.exports)):
             super().setUp()
         self.base = f"/api/proyectos/{self.proyecto_id}"
         self._preparar_proyecto()

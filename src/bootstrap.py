@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from backend.db import PlanDatabase
-
 from src.controllers.auth_controller import AuthController
 from src.controllers.espacio_controller import EspacioController
 from src.controllers.exceptions import ErrorValidacion
@@ -19,6 +17,7 @@ from src.controllers.proyecto_controller import ProyectoController
 from src.controllers.resumen_controller import ResumenController
 from src.controllers.terreno_controller import TerrenoController
 from src.models.conexion import ConexionBD
+from src.models.planos_dao import PlanDatabase
 from src.models.usuario_dao import UsuarioDAO
 from src.views.frm_login import FrmLogin
 from src.views.frm_espacios import FrmEspacios
@@ -58,6 +57,7 @@ def crear_aplicacion(
     reloj: Callable[[], float] | None = None,
     plans_db_path: str = ":memory:",
     seed_plans: bool = True,
+    directorio_exportacion: str = "exports",
 ) -> ArtemusAppContext:
     conexion_bd = ConexionBD(db_path)
     try:
@@ -84,7 +84,11 @@ def crear_aplicacion(
         terreno_controller=terreno_controller,
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
         propuesta_controller=propuesta_controller,
-        frm_generador_layout=FrmGeneradorLayout(propuesta_controller, ExportacionController(conexion_bd), RevisionController(conexion_bd)),
+        frm_generador_layout=FrmGeneradorLayout(
+            propuesta_controller,
+            ExportacionController(conexion_bd, directorio_exportacion),
+            RevisionController(conexion_bd),
+        ),
         plan_db=plan_db,
         planos=PlanosController(plan_db, conexion_bd, seed=seed_plans),
     )
