@@ -250,7 +250,7 @@ class EspacioController:
         planta_preferida: Any = 1,
     ) -> dict[str, Any]:
         with self._bd.transaccion():
-            self._verificar_proyecto(proyecto_id, usuario, solo_propietario=True)
+            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
             preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
             maximo_nivel = preferencias["numero_plantas"] if preferencias is not None else 3
             tipo_v, zona_v, cantidad_v, area_v, personalizado_v, planta_v = self._validar_datos_espacio(
@@ -281,7 +281,7 @@ class EspacioController:
         planta_preferida: Any = 1,
     ) -> dict[str, Any]:
         with self._bd.transaccion():
-            self._verificar_proyecto(proyecto_id, usuario, solo_propietario=True)
+            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
             existente = self._espacios.obtener_por_id(espacio_id)
             if existente is None or existente["proyecto_id"] != proyecto_id:
                 raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
@@ -310,7 +310,7 @@ class EspacioController:
         usuario: dict[str, Any],
     ) -> dict[str, Any]:
         with self._bd.transaccion():
-            self._verificar_proyecto(proyecto_id, usuario, solo_propietario=True)
+            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
             existente = self._espacios.obtener_por_id(espacio_id)
             if existente is None or existente["proyecto_id"] != proyecto_id:
                 raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")

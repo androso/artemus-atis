@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 
-CAPAS = {"0": 7, "MUROS": 7, "PUERTAS": 30, "VENTANAS": 4, "TEXTOS": 7, "COTAS": 8, "TERRENO": 3}
+CAPAS = {"0": 7, "MUROS": 7, "PUERTAS": 30, "VENTANAS": 4, "TEXTOS": 7, "COTAS": 8, "TERRENO": 3, "ESTACIONAMIENTOS": 8, "AMPLIACION": 30}
 
 
 def _bordes(x, y, ancho, alto):
@@ -41,12 +41,27 @@ def _planta(geometria, numero):
     return recintos, aberturas
 
 
+def _reservas(geometria, planta):
+    """Site allocations are part of the accepted layout, not habitable rooms."""
+    if planta != 1:
+        return []
+    reservas = [("ESTACIONAMIENTOS", b) for b in geometria.get("estacionamientos_geom", [])]
+    if geometria.get("zona_ampliacion"):
+        reservas.append(("AMPLIACION", geometria["zona_ampliacion"]))
+    return reservas
+
+
 def _lineas(terreno, recintos, aberturas):
     frente, fondo, retiro = (terreno[k] for k in ("frente", "fondo", "retiro"))
     for borde in _bordes(0, 0, frente, fondo):
         yield "TERRENO", borde, False
-    if retiro:
-        for borde in _bordes(retiro, retiro, frente - 2 * retiro, fondo - 2 * retiro):
+    construible = (
+        terreno.get("origen_x", retiro), terreno.get("origen_y", retiro),
+        terreno.get("ancho_construible", frente - 2 * retiro),
+        terreno.get("fondo_construible", fondo - 2 * retiro),
+    )
+    if construible != (0, 0, frente, fondo):
+        for borde in _bordes(*construible):
             yield "TERRENO", borde, True
     for muro in _muros(recintos, [a for _, a in aberturas]):
         yield "MUROS", muro, False
@@ -247,6 +262,15 @@ def generar_dxf(proyecto, version, fecha):
                 inicio = 0 if abertura["orientacion"] == "horizontal" else 90
                 entidad("ARC", capa, "AcDbCircle", 10, offset + abertura["x"], 20, abertura["y"], 30, 0,
                         40, abertura["ancho"], 100, "AcDbArc", 50, inicio, 51, inicio + 90, discontinua=True)
+        for capa, reserva in _reservas(geometria, numero):
+            x, y, ancho, alto = (reserva[k] for k in ("x", "y", "ancho", "alto"))
+            for borde in _bordes(x, y, ancho, alto):
+                linea(capa, *borde, offset, True)
+            etiqueta = reserva["etiqueta"]
+            tamaño = min(.2, ancho / (max(len(etiqueta), 16) * .75), alto / 6)
+            texto(capa, offset + x + tamaño, y + alto / 2, etiqueta, tamaño)
+            texto("COTAS", offset + x + tamaño, y + alto / 2 - tamaño * 1.6,
+                  f"{ancho:g} x {alto:g} m", tamaño)
         texto("TEXTOS", offset, fondo + .5, f"Planta {numero}", .35)
         for e in recintos:
             x, y, ancho, alto = (e[k] for k in ("x", "y", "ancho", "alto"))

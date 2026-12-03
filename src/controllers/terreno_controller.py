@@ -66,6 +66,7 @@ class TerrenoController:
     ) -> None:
         if not 0 <= margen_consistencia < 1:
             raise ValueError("margen_consistencia debe estar entre 0 y 1.")
+        self._bd = conexion_bd
         self._terreno_dao = TerrenoDAO(conexion_bd)
         self._proyectos = proyecto_controller
         self._margen_consistencia = margen_consistencia
@@ -128,16 +129,18 @@ class TerrenoController:
         if errores or retiro_m is None:
             raise ErrorValidacion("Revise los datos del terreno.", campos=errores)
 
-        terreno = self._terreno_dao.guardar(
-            terreno_id=str(uuid.uuid4()),
-            proyecto_id=proyecto_id,
-            frente=medidas["frente"],
-            fondo=medidas["fondo"],
-            area_total=medidas["area_total"],
-            orientacion=orientacion_norm,
-            retiro=retiro_m,
-            fecha_actualizacion=datetime.now(timezone.utc).isoformat(),
-        )
+        with self._bd.transaccion():
+            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
+            terreno = self._terreno_dao.guardar(
+                terreno_id=str(uuid.uuid4()),
+                proyecto_id=proyecto_id,
+                frente=medidas["frente"],
+                fondo=medidas["fondo"],
+                area_total=medidas["area_total"],
+                orientacion=orientacion_norm,
+                retiro=retiro_m,
+                fecha_actualizacion=datetime.now(timezone.utc).isoformat(),
+            )
         return {
             "ok": True,
             "terreno": self._con_area_construible(terreno),

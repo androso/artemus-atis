@@ -9,10 +9,11 @@ from typing import Any
 from src.models.conexion import ConexionBD
 from src.models.proyecto_dao import ProyectoDAO
 
-from .exceptions import ErrorNoEncontrado, ErrorPermiso, ErrorValidacion
+from .exceptions import ErrorNegocio, ErrorNoEncontrado, ErrorPermiso, ErrorValidacion
 
 
 ESTADO_INICIAL = "BORRADOR"
+ESTADO_PENDIENTE_REVISION = "ACEPTADA_PENDIENTE_REVISION"
 NOMBRE_MAXIMO = 120
 DESCRIPCION_MAXIMA = 500
 
@@ -80,6 +81,12 @@ class ProyectoController:
         self.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
         self._proyecto_dao.eliminar(proyecto_id)
         return {"ok": True, "eliminado": True}
+
+    def verificar_requisitos_editables(self, proyecto_id: str, usuario: dict[str, Any]) -> None:
+        """Call within the same transaction as the requirements write."""
+        proyecto = self.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
+        if proyecto["estado"] == ESTADO_PENDIENTE_REVISION:
+            raise ErrorNegocio("Los requisitos de una propuesta aceptada están congelados durante la revisión.")
 
     def verificar_acceso(
         self,

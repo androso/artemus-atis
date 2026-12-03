@@ -107,7 +107,7 @@ Cada acción crea una versión nueva en `BORRADOR` y no modifica ni borra el his
 
 Reglas de la edición (`PropuestaController.editar_layout` y `aplicar_edicion` en `layout_engine.py`):
 
-- Una versión `ACEPTADA` es de solo lectura (422).
+- Una versión `ACEPTADA` es de solo lectura (422). Puede restaurarse como una copia de trabajo editable sin modificar el original.
 - Solo se mueven y redimensionan recintos. El vestíbulo, los pasillos y la escalera quedan fijos (`CIRCULACION_FIJA`), porque la escalera coincide en todas las plantas.
 - La edición se valida igual que una distribución generada: dentro de los retiros y del rectángulo construible (`FUERA_DE_LIMITES`), sin solaparse con otro recinto ni con un estacionamiento (`SOLAPE`), con un lado mínimo de 0,9 m (`DIMENSION_INVALIDA`) y con acceso desde la puerta principal a todos los espacios (`SIN_ACCESO`). Si algo falla, responde 422 con `detalles.conflictos` y no guarda nada. Los datos mal formados (un `id` que no es de la versión, medidas que no son números, una planta inexistente) responden 400.
 - Si la edición es válida, se recalculan las puertas, las ventanas, la reserva de ampliación y el balance de áreas. La geometría guarda `editado_manualmente` y `version_origen` (por ejemplo `"v1.0"`); una restauración guarda `restaurada_desde`.
@@ -126,7 +126,7 @@ En la pestaña Propuesta 2D:
 
 `POST /api/proyectos/<id>/versiones/<vid>/aceptar` recibe `{"confirmado": true}` y responde 200 con la versión actualizada, el historial y `estado_proyecto`. Solo el propietario puede aceptar un borrador de su proyecto. Una confirmación ausente o distinta del booleano `true` responde 400. Una versión que no está en borrador o presenta conflictos responde 422. Los conflictos se devuelven en `detalles.conflictos`.
 
-La aceptación marca la versión como `ACEPTADA` y el proyecto y la propuesta como `ACEPTADA_PENDIENTE_REVISION` en la misma transacción. Los borradores restantes pasan a `OBSOLETA`. La propuesta aceptada se puede consultar y comparar, y quedan bloqueadas la edición, la generación de alternativas y la restauración.
+La aceptación marca la versión como `ACEPTADA` y el proyecto y la propuesta como `ACEPTADA_PENDIENTE_REVISION` en la misma transacción. Los borradores restantes pasan a `OBSOLETA`. La versión aceptada sigue activa y es inmutable; el propietario puede restaurar una copia, editar otros borradores o generar alternativas sin alterar el estado de revisión. No se permite una segunda aceptación mientras exista una versión aceptada. Los requisitos (terreno, espacios y preferencias) quedan bloqueados durante la revisión. Cada nueva geometría incluye una firma de los requisitos que la generaron; si cambian o una versión anterior no tiene firma, se exige regenerar antes de aceptar.
 
 El propietario confirma desde el plano o su historial. La pestaña **Revisión** enlaza al plano aceptado y el arquitecto puede abrirlo desde su lista de proyectos.
 
@@ -137,7 +137,7 @@ El propietario confirma desde el plano o su historial. La pestaña **Revisión**
 | `GET /api/proyectos/<id>/exportar/pdf?version_id=<vid>` | PDF 1.4 con ficha, balance y un plano acotado por planta. |
 | `GET /api/proyectos/<id>/exportar/dxf?version_id=<vid>` | DXF ASCII 2000 con capas editables y metros a escala 1:1. |
 
-Las rutas exigen una sesión del propietario del proyecto o de un arquitecto con acceso según las reglas del proyecto. Sin `version_id` se usa la versión aceptada. Los borradores no se pueden exportar. Las descargas usan `[Proyecto]_[Version]_[Fecha]` y se guardan en `exports/<proyecto_id>/<version_id>/`, con fecha de El Salvador. La exportación conserva la geometría y el estado **Aceptada — Pendiente de revisión**.
+Las rutas exigen una sesión del propietario del proyecto o de un arquitecto con acceso según las reglas del proyecto. Sin `version_id` se usa la versión aceptada. Los borradores no se pueden exportar. Las descargas usan `[Proyecto]_[Version]_[Fecha]` y se guardan en `exports/<proyecto_id>/<version_id>/`, con fecha de El Salvador. La exportación conserva la geometría y el estado **Aceptada — Pendiente de revisión**, incluyendo los límites construibles, los estacionamientos y la reserva para ampliación cuando existan.
 
 #### Prueba manual
 

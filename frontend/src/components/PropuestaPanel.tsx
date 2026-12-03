@@ -400,7 +400,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
 
   const ocupado = accion !== null || edicion !== null;
   const congelada = consulta.propuesta?.estado === 'ACEPTADA_PENDIENTE_REVISION';
-  const soloLectura = readOnly || congelada;
+  const soloLectura = readOnly;
   const hayPendientes = consulta.pendientes.length > 0;
   const version = edicion?.base
     ?? consulta.versiones.find((v) => v.version_id === seleccionadaId)
@@ -443,6 +443,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
       </header>
 
       {!soloLectura && <PropuestaPendientes pendientes={consulta.pendientes} />}
+      {congelada && !readOnly && <p className="banner" role="status">La versión aceptada sigue activa durante la revisión. Puede restaurarla como copia editable o generar alternativas sin modificarla.</p>}
       {porAceptar && (
         <dialog
           ref={dialogo}
@@ -495,7 +496,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
               {' · '}{origenVersion(version)}
             </span>
             {version.estado === 'ACEPTADA' && <span className="version-chip">Solo lectura (congelada)</span>}
-            {!soloLectura && !edicion && version.estado === 'BORRADOR' && (
+            {!soloLectura && !congelada && !edicion && version.estado === 'BORRADOR' && (
               <button className="button button-primary" type="button" disabled={ocupado} onClick={() => setPorAceptar(version)}>
                 <Lock size={14} aria-hidden="true" /> Aceptar propuesta
               </button>
@@ -628,7 +629,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
               setSuccessMessage(null);
             }}
             onRestaurar={(origen) => void handleRestaurar(origen)}
-            onAceptar={setPorAceptar}
+            onAceptar={congelada ? undefined : setPorAceptar}
           />
 
           {consulta.versiones.length > 1 && (

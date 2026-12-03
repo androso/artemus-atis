@@ -133,6 +133,21 @@ class TestFormatos(unittest.TestCase):
         self.assertIn((14.25, 2, 14.25, 5), muros)
 
 
+    def test_exporta_estacionamientos_y_reserva_del_plano_aceptado(self):
+        g = geometria()
+        g["estacionamientos_geom"] = [{"planta": 1, "x": 6, "y": 2, "ancho": 2.5, "alto": 5, "etiqueta": "Estac. 1"}]
+        g["zona_ampliacion"] = {"planta": 1, "x": 1, "y": 8, "ancho": 3, "alto": 4, "etiqueta": "Reserva Ampliación Futura"}
+        v = {**self.version, "geometria": g}
+        pdf = generar_pdf(self.proyecto, v, self.fecha)
+        dxf = generar_dxf(self.proyecto, v, self.fecha)
+        for palabra in ("Estac. 1", "Reserva", "Ampliación", "Futura"):
+            self.assertTrue(palabra.encode("cp1252") in pdf, f"Falta {palabra} en el PDF")
+        pares = list(zip(dxf.decode("cp1252").splitlines()[::2], dxf.decode("cp1252").splitlines()[1::2]))
+        for capa, etiqueta in (("ESTACIONAMIENTOS", "Estac. 1"), ("AMPLIACION", "Reserva Ampliación Futura")):
+            self.assertIn(("8", capa), pares)
+            self.assertIn(("1", etiqueta), pares)
+
+
 class TestDescargas(layout._ServidorPropuestaHTTP):
     def setUp(self):
         directorio = self.enterContext(TemporaryDirectory())
@@ -189,6 +204,21 @@ class TestDescargas(layout._ServidorPropuestaHTTP):
         self.assertEqual(datos["version_activa"]["geometria"], self.version["geometria"])
         self.assertEqual(datos["version_activa"]["estado"], "ACEPTADA")
         self.assertEqual(self._estado_proyecto(), "ACEPTADA_PENDIENTE_REVISION")
+
+    def test_restaurar_borrador_no_cambia_exportacion_aceptada(self):
+        self.aceptar()
+        for formato in ("pdf", "dxf"):
+            ruta = f"{self.base}/exportar/{formato}"
+            self.assertEqual(self.descargar(ruta, self.duena)[0], 200)
+        status, resultado, _ = self._request("POST", f"{self.base}/versiones/{self.vid}/restaurar", cookie=self.duena)
+        self.assertEqual(status, 201, resultado)
+        borrador = resultado["version"]["version_id"]
+        for formato in ("pdf", "dxf"):
+            ruta = f"{self.base}/exportar/{formato}"
+            status, encabezados, contenido = self.descargar(ruta, self.arquitecto)
+            self.assertEqual(status, 200, contenido)
+            self.assertIn("_v1_", encabezados["Content-Disposition"])
+            self.assertEqual(self.descargar(f"{ruta}?version_id={borrador}", self.duena)[0], 422)
 
     def test_version_ajena_y_proyecto_inexistente_o_eliminado(self):
         self.aceptar()

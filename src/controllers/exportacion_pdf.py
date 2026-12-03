@@ -4,7 +4,7 @@ from collections import Counter
 from math import floor, log10
 from unicodedata import normalize
 
-from src.controllers.exportacion_formatos import _lineas, _planta
+from src.controllers.exportacion_formatos import _bordes, _lineas, _planta, _reservas
 
 
 ANCHO, ALTO = 595.276, 841.890
@@ -356,11 +356,22 @@ def _plano(pagina, proyecto, version, numero):
         ficha = _etiqueta(pagina, recinto, (rx, ry, recinto["ancho"] * escala, recinto["alto"] * escala), i)
         if ficha is not None:
             fichas.append(ficha)
+    for i, (capa, reserva) in enumerate(_reservas(g, numero), len(recintos) + 1):
+        rx, ry, ancho, alto = (reserva[k] for k in ("x", "y", "ancho", "alto"))
+        izquierda_reserva, arriba_reserva = punto(rx, ry + alto)
+        color = GRIS if capa == "ESTACIONAMIENTOS" else "#8A6A1F"
+        pagina.rectangulo(izquierda_reserva, arriba_reserva, ancho * escala, alto * escala, BEIGE)
+        for mx, my, mx2, my2 in _bordes(rx, ry, ancho, alto):
+            pagina.linea(*punto(mx, my), *punto(mx2, my2), color, .8, "3 2")
+        ficha = _etiqueta(pagina, {**reserva, "nombre": reserva["etiqueta"]},
+                          (izquierda_reserva, arriba_reserva, ancho * escala, alto * escala), i)
+        if ficha is not None:
+            fichas.append(ficha)
     _cotas(pagina, izquierda, arriba, derecha, abajo, frente, fondo)
     _escala(pagina, escala, 652)
     _norte(pagina, terreno["orientacion"], DERECHA - 20, 665)
     if fichas:
-        pagina.texto(x + 168, 659, "Recintos numerados: consulta la ficha de esta planta.", 8, GRIS)
+        pagina.texto(x + 168, 659, "Elementos numerados: consulta la ficha de esta planta.", 8, GRIS)
     simbolos = [nombre for nombre in ESTILOS if nombre in encontrados]
     if any(e.get("es_circulacion") for e in recintos):
         simbolos.append("Circulación")

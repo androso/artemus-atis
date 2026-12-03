@@ -61,9 +61,9 @@ export default function ArtemusProjectPanel({ project, readOnly, canExport, onBa
         })}
       </nav>
 
-      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly} />}
-      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />}
-      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly} />}
+      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
       {activeStage === 'propuesta' && (
         <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} canExport={canExport} onAccepted={onAccepted} />
       )}
