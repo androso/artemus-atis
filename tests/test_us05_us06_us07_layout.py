@@ -87,6 +87,46 @@ def _sobre_borde(abertura: dict[str, Any], rect: dict[str, Any]) -> bool:
     return en_linea and rect["y"] - TOL <= y and y + ancho <= rect["y"] + rect["alto"] + TOL
 
 
+def _dentro(x: float, y: float, rect: dict[str, Any]) -> bool:
+    return rect["x"] < x < rect["x"] + rect["ancho"] and rect["y"] < y < rect["y"] + rect["alto"]
+
+
+def _lados_de(abertura: dict[str, Any], espacios: list[dict[str, Any]]) -> list[str]:
+    """Ids of the spaces on each side of an opening ('EXTERIOR' when none)."""
+    if abertura["orientacion"] == "horizontal":
+        medio = abertura["x"] + abertura["ancho"] / 2
+        puntos = [(medio, abertura["y"] - 0.05), (medio, abertura["y"] + 0.05)]
+    else:
+        medio = abertura["y"] + abertura["ancho"] / 2
+        puntos = [(abertura["x"] - 0.05, medio), (abertura["x"] + 0.05, medio)]
+    de_planta = [e for e in espacios if e["planta"] == abertura["planta"]]
+    return [next((e["id"] for e in de_planta if _dentro(x, y, e)), "EXTERIOR") for x, y in puntos]
+
+
+def _no_alcanzables(geometria: dict[str, Any]) -> list[str]:
+    """Spaces you cannot walk to from the main entrance through the generated doors
+    and passages, going up and down the stairs (one per floor, same place)."""
+    espacios = geometria["espacios"]
+    vecinos: dict[str, set[str]] = {e["id"]: set() for e in espacios}
+    vecinos["EXTERIOR"] = set()
+    for puerta in geometria["puertas"]:
+        a, b = _lados_de(puerta, espacios)
+        if "EXTERIOR" in (a, b) and not puerta["principal"]:
+            continue
+        vecinos[a].add(b)
+        vecinos[b].add(a)
+    escaleras = sorted((e for e in espacios if e["tipo"] == "Escalera"), key=lambda e: e["planta"])
+    for abajo, arriba in zip(escaleras, escaleras[1:]):
+        vecinos[abajo["id"]].add(arriba["id"])
+        vecinos[arriba["id"]].add(abajo["id"])
+    vistos, pendientes = {"EXTERIOR"}, ["EXTERIOR"]
+    while pendientes:
+        for siguiente in vecinos[pendientes.pop()] - vistos:
+            vistos.add(siguiente)
+            pendientes.append(siguiente)
+    return [f"{e['nombre']} (planta {e['planta']})" for e in espacios if e["id"] not in vistos]
+
+
 class TestMotorGeometria(unittest.TestCase):
     """The pure engine: no overlaps, inside the setbacks, connected and with openings."""
 
@@ -120,23 +160,9 @@ class TestMotorGeometria(unittest.TestCase):
             for a, b in itertools.combinations(ocupados, 2):
                 self.assertFalse(_solapan(a, b), f"{a.get('nombre', a.get('etiqueta'))} / {b.get('nombre', b.get('etiqueta'))}")
 
-            circulacion = [e for e in elementos if e["es_circulacion"]]
-            recintos = [e for e in elementos if not e["es_circulacion"]]
-            self.assertTrue(circulacion, "cada planta necesita circulación")
-            conectados = {0}
-            cambio = True
-            while cambio:
-                cambio = False
-                for i, pieza in enumerate(circulacion):
-                    if i not in conectados and any(_contiguos(pieza, circulacion[j]) for j in conectados):
-                        conectados.add(i)
-                        cambio = True
-            self.assertEqual(len(conectados), len(circulacion), "la circulación debe estar conectada")
-            puertas = [p for p in geometria["puertas"] if p["planta"] == planta]
-            for recinto in recintos:
-                self.assertTrue(
-                    any(_sobre_borde(p, recinto) for p in puertas), f"{recinto['nombre']} no tiene puerta"
-                )
+            self.assertTrue([e for e in elementos if e["es_circulacion"]], "cada planta necesita circulación")
+
+        self.assertEqual(_no_alcanzables(geometria), [], "todo espacio debe alcanzarse desde la entrada")
 
     def test_casa_tipica_cabe_con_las_areas_solicitadas(self) -> None:
         geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias())
@@ -188,6 +214,42 @@ class TestMotorGeometria(unittest.TestCase):
         planta_2 = [e for e in geometria["espacios"] if e["planta"] == 2]
         self.assertTrue(all(e["es_circulacion"] for e in planta_2))
         self.assertTrue(any("planta 2" in a for a in geometria["advertencias"]))
+
+    def test_la_circulacion_se_conecta_con_pasos(self) -> None:
+        geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias(numero_plantas=2), 0)
+
+        pasos = [p for p in geometria["puertas"] if p["tipo"] == "paso"]
+        espacios = {e["id"]: e for e in geometria["espacios"]}
+        for paso in pasos:
+            self.assertFalse(paso["principal"])
+            lados = _lados_de(paso, geometria["espacios"])
+            self.assertTrue(all(espacios[lado]["es_circulacion"] for lado in lados), paso)
+        # Every floor: the hall reaches the stairs and every corridor through a passage.
+        for planta in (1, 2):
+            unidos = {lado for p in pasos if p["planta"] == planta for lado in _lados_de(p, geometria["espacios"])}
+            circulacion = {e["id"] for e in geometria["espacios"] if e["planta"] == planta and e["es_circulacion"]}
+            self.assertEqual(unidos, circulacion)
+
+    def test_todo_espacio_es_alcanzable_desde_la_entrada(self) -> None:
+        """Walk from the main door through doors, passages and stairs to every space."""
+        terrenos = [
+            {"frente": 10, "fondo": 20, "area_total": 200, "retiro": 1},
+            {"frente": 6, "fondo": 30, "area_total": 180, "retiro": 0.5},
+            {"frente": 12, "fondo": 18, "area_total": 216, "retiro": 1},
+            {"frente": 8, "fondo": 14, "area_total": 112, "retiro": 1},
+        ]
+        for terreno, plantas, variante, estacionamientos in itertools.product(terrenos, (1, 2, 3), range(4), (0, 2)):
+            espacios = [
+                {**e, "planta_preferida": min(plantas, 1 + i % plantas)} for i, e in enumerate(ESPACIOS_CASA)
+            ]
+            if sum(e["cantidad"] * e["area_deseada"] for e in espacios) > (
+                TerrenoController.calcular_area_construible(**terreno) * plantas
+            ):
+                continue
+            preferencias = _preferencias(numero_plantas=plantas, estacionamientos=estacionamientos)
+            with self.subTest(terreno=terreno, plantas=plantas, variante=variante, estacionamientos=estacionamientos):
+                geometria = generar_geometria_2d(terreno, espacios, preferencias, variante)
+                self.assertEqual(_no_alcanzables(geometria), [])
 
     def test_privada_en_planta_alta_con_escalera_alineada(self) -> None:
         espacios = [{**e, "planta_preferida": 2} if e["zona"] == "privada" else e for e in ESPACIOS_CASA]
@@ -256,6 +318,11 @@ class TestMotorGeometria(unittest.TestCase):
         self.assertEqual(principales[0]["planta"], 1)
         self.assertEqual(principales[0]["orientacion"], "horizontal")
         self.assertAlmostEqual(principales[0]["y"], construible["origen_y"], delta=TOL)
+        self.assertEqual({p["tipo"] for p in geometria["puertas"]}, {"puerta", "paso"})
+        # The main door opens from the street onto the hall.
+        lados = _lados_de(principales[0], geometria["espacios"])
+        self.assertIn("EXTERIOR", lados)
+        self.assertIn("vestibulo-p1", lados)
         self.assertTrue(geometria["ventanas"])
 
         def dentro(x: float, y: float, rect: dict[str, Any]) -> bool:

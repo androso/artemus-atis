@@ -27,6 +27,7 @@ hall on the left/right, and the second bit swaps the servicio and privada rows.
 
 from __future__ import annotations
 
+import itertools
 import math
 import unicodedata
 from typing import Any
@@ -50,6 +51,12 @@ AMPLIACION_AREA_MINIMA = 6.0
 PUERTA_ANCHO = 0.9
 PUERTA_PRINCIPAL_ANCHO = 1.0
 TRAMO_MINIMO_ABERTURA = 1.0
+# A door may use a shared wall down to this length when no longer wall exists.
+TRAMO_MINIMO_PUERTA = 0.8
+# Two circulation pieces sharing at least this much wall get an open passage.
+PASO_TRAMO_MINIMO = 0.8
+# Clearance between an opening and the end of its wall stretch, on each side.
+MARGEN_ABERTURA = 0.1
 EPSILON = 0.02
 NUMERO_VARIANTES = 4
 _ORDENES_ZONAS = (("social", "servicio", "privada"), ("social", "privada", "servicio"))
@@ -183,12 +190,16 @@ def _planificar_filas(
     fondo_disponible: float,
     dividir_zonas: bool,
     orden_zonas: tuple[str, ...],
+    minimo_primera: float = 0.0,
 ) -> tuple[list[list[dict[str, Any]]], list[float], float, set[int]]:
     """Choose the rows, their depths and the area factor for one floor.
 
     In order of preference: rows at their preferred depth; shallower rows that use
     more of the width; and, when even full-width rows are too deep, rows squeezed
     in depth only, which shrinks every room's area by the same factor.
+
+    The first row is never shallower than ``minimo_primera``, so the first corridor
+    clears the stairs (a deeper row keeps its rooms' areas, only narrower).
     """
     filas: list[list[dict[str, Any]]] = []
     for zona in orden_zonas:
@@ -203,14 +214,24 @@ def _planificar_filas(
 
     preferidas = [_profundidad_base(fila, ancho_util) for fila in filas]
     minimas = [sum(u["area"] for u in fila) / ancho_util for fila in filas]
+    preferidas[0] = max(preferidas[0], minimo_primera)
+    minimas[0] = max(minimas[0], min(minimo_primera, disponible))
     if sum(preferidas) <= disponible:
         return filas, preferidas, 1.0, corredores
     if sum(minimas) <= disponible:
+        if sum(preferidas) - sum(minimas) <= 1e-9:
+            return filas, minimas, 1.0, corredores
         mezcla = (disponible - sum(minimas)) / (sum(preferidas) - sum(minimas))
         profundidades = [m + mezcla * (p - m) for m, p in zip(minimas, preferidas)]
         return filas, profundidades, 1.0, corredores
     factor = disponible / sum(minimas)
-    return filas, [m * factor for m in minimas], factor, corredores
+    profundidades = [m * factor for m in minimas]
+    if len(filas) > 1 and profundidades[0] < minimo_primera < disponible:
+        # Keep the first row at its minimum and squeeze the others a bit more.
+        resto = sum(minimas[1:])
+        factor = min(factor, (disponible - minimo_primera) / resto)
+        profundidades = [minimo_primera] + [m * factor for m in minimas[1:]]
+    return filas, profundidades, factor, corredores
 
 
 def _rect(x0: float, y0: float, x1: float, y1: float) -> dict[str, float]:
@@ -290,11 +311,18 @@ def _distribuir_planta(
     if unidades:
         # Splitting deep zones gives better room shapes but adds corridors; when space
         # is short, keep whichever option loses less area.
+        # With stairs, the first corridor must share at least PASO_TRAMO_MINIMO of
+        # wall with the hall that starts where the stairs end.
+        minimo_primera = 0.0
+        if con_escalera:
+            minimo_primera = max(0.0, y0 + LARGO_ESCALERA + PASO_TRAMO_MINIMO - c - y_inicio)
         filas, profundidades, factor, corredores = _planificar_filas(
-            unidades, ancho_util, fondo_disponible, True, orden_zonas
+            unidades, ancho_util, fondo_disponible, True, orden_zonas, minimo_primera
         )
         if factor < 1:
-            alternativa = _planificar_filas(unidades, ancho_util, fondo_disponible, False, orden_zonas)
+            alternativa = _planificar_filas(
+                unidades, ancho_util, fondo_disponible, False, orden_zonas, minimo_primera
+            )
             if alternativa[2] > factor:
                 filas, profundidades, factor, corredores = alternativa
         if factor < FACTOR_AREA_MINIMO:
@@ -458,53 +486,84 @@ def _tramos_exteriores(recinto: dict[str, Any], vecinos: list[dict[str, Any]]) -
 
 
 def _aberturas_planta(espacios: list[dict[str, Any]], planta: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Openings of one floor, so that every space is reachable from the circulation.
+
+    ``puertas`` holds two kinds: ``tipo='paso'`` is an open passage (no leaf)
+    wherever two circulation pieces touch (vestíbulo, pasillos, escalera), and
+    ``tipo='puerta'`` is a door from each room onto the circulation, or onto a
+    room that already has access.
+    """
     recintos = [e for e in espacios if not e.get("es_circulacion")]
-    pasos = [e for e in espacios if e.get("es_circulacion") and e.get("tipo") != "Escalera"]
+    circulacion = [e for e in espacios if e.get("es_circulacion")]
+    pasos = [e for e in circulacion if e.get("tipo") != "Escalera"]
     puertas: list[dict[str, Any]] = []
 
-    def mejor_vecino(recinto: dict[str, Any], candidatos: list[dict[str, Any]]):
+    def mejor_tramo(recinto: dict[str, Any], candidatos: list[dict[str, Any]], minimo: float):
         mejor = None
         for candidato in candidatos:
             if candidato is recinto:
                 continue
             tramo = _tramo_compartido(recinto, candidato)
-            if tramo and tramo[3] - tramo[2] >= TRAMO_MINIMO_ABERTURA and (
+            if tramo and tramo[3] - tramo[2] >= minimo - EPSILON and (
                 mejor is None or tramo[3] - tramo[2] > mejor[3] - mejor[2]
             ):
                 mejor = tramo
         return mejor
 
-    # Each room gets one door: onto circulation, or else onto a room that has one.
-    con_acceso: list[dict[str, Any]] = []
-    pendientes: list[dict[str, Any]] = []
-    for recinto in recintos:
-        tramo = mejor_vecino(recinto, pasos)
-        if tramo:
-            puertas.append({**_abertura(planta, tramo[0], tramo[1], tramo[2], tramo[3],
-                                        min(PUERTA_ANCHO, tramo[3] - tramo[2] - 0.2)), "principal": False})
-            con_acceso.append(recinto)
-        else:
-            pendientes.append(recinto)
-    for recinto in pendientes:
-        tramo = mejor_vecino(recinto, con_acceso) or mejor_vecino(recinto, recintos)
-        if tramo:
-            puertas.append({**_abertura(planta, tramo[0], tramo[1], tramo[2], tramo[3],
-                                        min(PUERTA_ANCHO, tramo[3] - tramo[2] - 0.2)), "principal": False})
+    def agregar(tramo: tuple[str, float, float, float], ancho: float, tipo: str) -> None:
+        puertas.append({
+            **_abertura(planta, tramo[0], tramo[1], tramo[2], tramo[3], ancho),
+            "principal": False,
+            "tipo": tipo,
+        })
 
-    # Main entrance on the street side of the ground floor: the hall if it reaches
-    # the front, otherwise the front social room.
-    if planta == 1 and (pasos or recintos):
-        frente_casa = min(e["y"] for e in pasos + recintos)
-        candidatos = [e for e in pasos if abs(e["y"] - frente_casa) <= EPSILON]
-        candidatos += sorted(
-            (e for e in recintos if abs(e["y"] - frente_casa) <= EPSILON),
-            key=lambda e: (e["zona"] != "social", -e["ancho"]),
-        )
+    # Open passages between touching circulation pieces: hall, corridors and stairs
+    # form one connected network.
+    for a, b in itertools.combinations(circulacion, 2):
+        tramo = _tramo_compartido(a, b)
+        if tramo and tramo[3] - tramo[2] >= PASO_TRAMO_MINIMO - EPSILON:
+            agregar(tramo, tramo[3] - tramo[2] - 2 * MARGEN_ABERTURA, "paso")
+
+    # Each room gets one door: onto circulation if it touches it; otherwise onto a
+    # room that is already reachable, repeating until no more rooms can be joined.
+    # A narrow shared wall is only used when a wider one does not exist.
+    sin_acceso = list(recintos)
+    con_acceso: list[dict[str, Any]] = []
+    for minimo in (TRAMO_MINIMO_ABERTURA, TRAMO_MINIMO_PUERTA):
+        cambio = True
+        while cambio and sin_acceso:
+            cambio = False
+            for recinto in list(sin_acceso):
+                tramo = mejor_tramo(recinto, pasos, minimo) or mejor_tramo(recinto, con_acceso, minimo)
+                if tramo:
+                    agregar(tramo, min(PUERTA_ANCHO, tramo[3] - tramo[2] - 2 * MARGEN_ABERTURA), "puerta")
+                    sin_acceso.remove(recinto)
+                    con_acceso.append(recinto)
+                    cambio = True
+
+    # Main entrance on the ground floor: on an exterior wall of the hall, a corridor
+    # or a social room, the stretch nearest the street; circulation first, then a
+    # street-facing wall. On a side wall the door goes at the street end.
+    if planta == 1:
+        largo_minimo = PUERTA_PRINCIPAL_ANCHO + 2 * MARGEN_ABERTURA
+        candidatos = []
+        for elemento in pasos + [r for r in recintos if r["zona"] == "social"]:
+            otros = [e for e in espacios if e is not elemento]
+            for orientacion, linea, inicio, fin in _tramos_exteriores(elemento, otros):
+                if fin - inicio < largo_minimo - EPSILON:
+                    continue
+                cercania = linea if orientacion == "horizontal" else inicio
+                clave = (round(cercania, 2), not elemento.get("es_circulacion"), orientacion != "horizontal")
+                candidatos.append((clave, orientacion, linea, inicio, fin))
         if candidatos:
-            entrada = candidatos[0]
-            ancho = min(PUERTA_PRINCIPAL_ANCHO, entrada["ancho"] - 0.2)
-            puertas.append({**_abertura(planta, "horizontal", entrada["y"], entrada["x"],
-                                        entrada["x"] + entrada["ancho"], ancho), "principal": True})
+            _, orientacion, linea, inicio, fin = min(candidatos)
+            if orientacion == "vertical":
+                fin = inicio + largo_minimo
+            puertas.append({
+                **_abertura(planta, orientacion, linea, inicio, fin, PUERTA_PRINCIPAL_ANCHO),
+                "principal": True,
+                "tipo": "puerta",
+            })
 
     # Windows on every exterior wall stretch long enough to hold one.
     ventanas: list[dict[str, Any]] = []
