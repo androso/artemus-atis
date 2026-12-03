@@ -84,10 +84,10 @@ def _balance(elementos: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _advertencia(factor_escala: float) -> str | None:
     if factor_escala >= 1:
         return None
-    reduccion = 1 - factor_escala
     return (
-        f"Los espacios solicitados no caben en el área construible: se redujeron hasta un "
-        f"{reduccion:.0%} de su área. Revise el balance o ajuste los espacios."
+        "Los espacios solicitados no caben en el área construible: en la planta más ajustada "
+        f"se redujeron un {1 - factor_escala:.0%} y quedaron al {factor_escala:.0%} del área "
+        "solicitada. Revise el balance o ajuste los espacios."
     )
 
 
