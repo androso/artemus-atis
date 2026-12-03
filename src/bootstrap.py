@@ -13,9 +13,10 @@ from src.controllers.propuesta_controller import PropuestaController
 from src.controllers.proyecto_controller import ProyectoController
 from src.controllers.terreno_controller import TerrenoController
 from src.models.conexion import ConexionBD
+from src.models.usuario_dao import UsuarioDAO
 from src.views.frm_login import FrmLogin
 from src.views.frm_espacios import FrmEspacios
-from src.views.frm_propuesta import FrmPropuesta
+from src.views.frm_generador_layout import FrmGeneradorLayout
 from src.views.frm_terreno import FrmTerreno
 
 
@@ -33,7 +34,7 @@ class ArtemusAppContext:
     terreno_controller: TerrenoController
     frm_terreno: FrmTerreno
     propuesta_controller: PropuestaController
-    frm_propuesta: FrmPropuesta
+    frm_generador_layout: FrmGeneradorLayout
 
     def cerrar(self) -> None:
         self.conexion_bd.cerrar()
@@ -66,12 +67,12 @@ def crear_aplicacion(
         terreno_controller=terreno_controller,
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
         propuesta_controller=propuesta_controller,
-        frm_propuesta=FrmPropuesta(propuesta_controller),
+        frm_generador_layout=FrmGeneradorLayout(propuesta_controller),
     )
 
 
 def poblar_datos_demo(ctx: ArtemusAppContext) -> dict[str, str]:
-    """Idempotently create the two demo identities when explicitly requested."""
+    """Idempotently create the demo identities and the demo project when explicitly requested."""
     cuentas = (
         ("Steisy Benítez", "propietario@artemus.app", "PROPIETARIO"),
         ("Arq. Isaac Medrano", "arquitecto@artemus.app", "ARQUITECTO"),
@@ -90,4 +91,37 @@ def poblar_datos_demo(ctx: ArtemusAppContext) -> dict[str, str]:
             # A concurrent startup can win the same unique-email insert.
             if not ctx.auth_controller.usuario_existe(correo):
                 raise
+    _poblar_proyecto_demo(ctx, "propietario@artemus.app")
     return {"propietario": "propietario@artemus.app", "arquitecto": "arquitecto@artemus.app"}
+
+
+PROYECTO_DEMO = "Casa San Miguel"
+# (tipo, zona, cantidad, área deseada en m²): six space types for a one-floor house.
+ESPACIOS_DEMO = (
+    ("Sala-Comedor", "social", 1, 22.0),
+    ("Cocina", "servicio", 1, 10.0),
+    ("Dormitorio Principal", "privada", 1, 14.0),
+    ("Dormitorio Secundario", "privada", 2, 10.0),
+    ("Baño Completo", "servicio", 2, 4.5),
+    ("Lavandería", "servicio", 1, 4.0),
+)
+
+
+def _poblar_proyecto_demo(ctx: ArtemusAppContext, correo: str) -> None:
+    """Create the demo project once: a 12×18 m plot, its spaces, preferences and v1."""
+    usuario = UsuarioDAO(ctx.conexion_bd).obtener_por_correo(correo)
+    if usuario is None:
+        return
+    proyectos = ctx.proyecto_controller.listar_proyectos(usuario)["proyectos"]
+    if any(proyecto["nombre"] == PROYECTO_DEMO for proyecto in proyectos):
+        return
+    proyecto_id = ctx.proyecto_controller.crear_proyecto(
+        usuario, PROYECTO_DEMO, "Vivienda de ejemplo con propuesta 2D inicial."
+    )["proyecto"]["proyecto_id"]
+    ctx.terreno_controller.registrar_terreno(proyecto_id, usuario, 12, 18, 216, "Norte", 1.0)
+    for tipo, zona, cantidad, area in ESPACIOS_DEMO:
+        ctx.espacio_controller.agregar_espacio(proyecto_id, usuario, tipo, zona, cantidad, area)
+    ctx.preferencias_controller.guardar_preferencias(
+        proyecto_id, usuario, "Contemporáneo", 1, 1, True, None
+    )
+    ctx.propuesta_controller.generar_propuesta(proyecto_id, usuario)

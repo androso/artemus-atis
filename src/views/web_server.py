@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
 from src.controllers.exceptions import (
     ErrorAutenticacion,
+    ErrorNegocio,
     ErrorNoEncontrado,
     ErrorPermiso,
     ErrorValidacion,
@@ -29,9 +30,8 @@ RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
-RUTA_PROPUESTAS = re.compile(
-    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuestas"
-    r"(?:/(?P<version_id>[A-Za-z0-9-]{1,64}))?"
+RUTA_PROPUESTA = re.compile(
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?P<generar>/generar)?"
 )
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
@@ -235,21 +235,16 @@ def create_server(
             """Routes under /api/proyectos (US-02 to US-05). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
 
-            match_propuestas = RUTA_PROPUESTAS.fullmatch(path)
-            if match_propuestas is not None:
-                proyecto_id = match_propuestas["proyecto_id"]
-                version_id = match_propuestas["version_id"]
-                frm_propuesta = self._server.context.frm_propuesta
-                if version_id is not None:
-                    if method == "GET":
-                        result = frm_propuesta.obtener_version(self._usuario_actual(), proyecto_id, version_id)
-                        self._send_json(HTTPStatus.OK, result)
-                        return
-                elif method == "GET":
-                    result = frm_propuesta.consultar_propuestas(self._usuario_actual(), proyecto_id)
+            match_propuesta = RUTA_PROPUESTA.fullmatch(path)
+            if match_propuesta is not None:
+                proyecto_id = match_propuesta["proyecto_id"]
+                generar = match_propuesta["generar"] is not None
+                frm_generador = self._server.context.frm_generador_layout
+                if not generar and method == "GET":
+                    result = frm_generador.listar_versiones(self._usuario_actual(), proyecto_id)
                     self._send_json(HTTPStatus.OK, result)
                     return
-                elif method == "POST":
+                if generar and method == "POST":
                     # Generation reads everything from the stored project: the body is empty or {}.
                     if not self._check_mutation(permit_empty_body=True):
                         return
@@ -259,7 +254,7 @@ def create_server(
                     if payload not in (None, {}):
                         self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de la generación debe estar vacío.")
                         return
-                    result = frm_propuesta.generar_propuesta(self._usuario_actual(), proyecto_id)
+                    result = frm_generador.generar_layout(self._usuario_actual(), proyecto_id)
                     self._send_json(HTTPStatus.CREATED, result)
                     return
                 self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
@@ -463,7 +458,14 @@ def create_server(
                 payload: dict[str, object] = {"ok": False, "error": str(exc)}
                 if exc.campos:
                     payload["campos"] = exc.campos
+                if exc.detalles:
+                    payload["detalles"] = exc.detalles
                 self._send_json(HTTPStatus.BAD_REQUEST, payload)
+            except ErrorNegocio as exc:
+                payload = {"ok": False, "error": str(exc)}
+                if exc.detalles:
+                    payload["detalles"] = exc.detalles
+                self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
             except Exception:
                 self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Error interno del servidor.")
 

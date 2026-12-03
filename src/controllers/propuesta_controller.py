@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import unicodedata
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -10,28 +9,20 @@ from typing import Any
 from src.models.conexion import ConexionBD
 from src.models.espacio_dao import EspacioDAO
 from src.models.preferencias_dao import PreferenciasDAO
+from src.models.propuesta_dao import PropuestaDAO
+from src.models.proyecto_dao import ProyectoDAO
 from src.models.terreno_dao import TerrenoDAO
 from src.models.version_layout_dao import VersionLayoutDAO
 
-from .exceptions import ErrorNoEncontrado, ErrorValidacion
-from .layout_engine import LayoutImposible, generar_layout
+from .espacio_controller import EspacioController
+from .exceptions import ErrorNegocio, ErrorValidacion
+from .layout_engine import LayoutImposible, _sin_acentos, es_bano, generar_geometria_2d, validar_geometria
 from .proyecto_controller import ProyectoController
+from .terreno_controller import TerrenoController
 
 
+ESTADO_PROYECTO_CON_PROPUESTA = "CON_PROPUESTA"
 _PALABRAS_DORMITORIO = ("dormitorio", "habitacion", "cuarto", "recamara", "alcoba")
-_PALABRAS_BANO = ("bano", "aseo", "sanitario")
-
-PENDIENTES = {
-    "terreno": "Registre el terreno del proyecto.",
-    "zona_social": "Agregue al menos un espacio de la zona social (por ejemplo, Sala).",
-    "dormitorio": "Agregue al menos un dormitorio.",
-    "bano": "Agregue al menos un baño.",
-}
-
-
-def _sin_acentos(texto: str) -> str:
-    descompuesto = unicodedata.normalize("NFKD", texto.casefold())
-    return "".join(caracter for caracter in descompuesto if not unicodedata.combining(caracter))
 
 
 def es_dormitorio(tipo: str) -> bool:
@@ -39,223 +30,167 @@ def es_dormitorio(tipo: str) -> bool:
     return any(palabra in nombre for palabra in _PALABRAS_DORMITORIO)
 
 
-def es_bano(tipo: str) -> bool:
-    nombre = _sin_acentos(tipo)
-    return any(palabra in nombre for palabra in _PALABRAS_BANO)
-
-
-def _resumen(version: dict[str, Any]) -> dict[str, Any]:
-    return {
-        clave: version[clave]
-        for clave in (
-            "version_id", "etiqueta", "version_mayor", "version_menor", "estado", "origen",
-            "fecha_generacion", "area_solicitada", "area_obtenida",
-        )
-    }
-
-
-def _balance(elementos: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Requested vs obtained area per required space, in layout order."""
-    filas: dict[tuple[str | None, str], dict[str, Any]] = {}
-    for elemento in elementos:
-        if elemento["categoria"] != "RECINTO":
-            continue
-        clave = (elemento["espacio_id"], elemento["tipo"])
-        fila = filas.setdefault(clave, {
-            "espacio_id": elemento["espacio_id"],
-            "tipo": elemento["tipo"],
-            "zona": elemento["zona"],
-            "cantidad": 0,
-            "area_solicitada": 0.0,
-            "area_obtenida": 0.0,
-        })
-        fila["cantidad"] += 1
-        fila["area_solicitada"] += elemento["area_solicitada"] or 0.0
-        fila["area_obtenida"] += elemento["area_obtenida"]
-    resultado = []
-    for fila in filas.values():
-        fila["area_solicitada"] = round(fila["area_solicitada"], 2)
-        fila["area_obtenida"] = round(fila["area_obtenida"], 2)
-        fila["diferencia"] = round(fila["area_obtenida"] - fila["area_solicitada"], 2)
-        resultado.append(fila)
-    return resultado
-
-
-def _advertencia(factor_escala: float) -> str | None:
-    if factor_escala >= 1:
-        return None
-    return (
-        "Los espacios solicitados no caben en el área construible: en la planta más ajustada "
-        f"se redujeron un {1 - factor_escala:.0%} y quedaron al {factor_escala:.0%} del área "
-        "solicitada. Revise el balance o ajuste los espacios."
-    )
-
-
-def _propuesta(version: dict[str, Any]) -> dict[str, Any]:
-    """API shape of a full version: snapshot, elements, balance and warning."""
-    elementos = [
-        {
-            "elemento_id": elemento["colocado_id"],
-            "categoria": elemento["categoria"],
-            "espacio_id": elemento["espacio_id"],
-            "nombre": elemento["nombre"],
-            "tipo": elemento["tipo"],
-            "zona": elemento["zona"],
-            "planta": elemento["planta"],
-            "x": elemento["pos_x"],
-            "y": elemento["pos_y"],
-            "ancho": elemento["ancho"],
-            "alto": elemento["alto"],
-            "area_solicitada": elemento["area_solicitada"],
-            "area_obtenida": elemento["area_obtenida"],
-        }
-        for elemento in version["elementos"]
-    ]
-    return {
-        **_resumen(version),
-        "proyecto_id": version["proyecto_id"],
-        "terreno": {
-            "frente": version["frente"],
-            "fondo": version["fondo"],
-            "retiro": version["retiro"],
-            "ancho_construible": version["ancho_construible"],
-            "fondo_construible": version["fondo_construible"],
-        },
-        "numero_plantas": version["numero_plantas"],
-        "factor_escala": version["factor_escala"],
-        "area_circulacion": version["area_circulacion"],
-        "advertencia": _advertencia(version["factor_escala"]),
-        "elementos": elementos,
-        "balance": _balance(elementos),
-    }
-
-
 class PropuestaController:
-    """Checks prerequisites, runs the layout engine and stores immutable versions."""
+    """Checks prerequisites, runs the layout engine and stores immutable versions.
+
+    Generation runs in one transaction (Práctica 06): when a rule fails, nothing is
+    written, neither the proposal nor its version nor the project state.
+    """
 
     def __init__(self, conexion_bd: ConexionBD, proyecto_controller: ProyectoController) -> None:
         self._bd = conexion_bd
         self._proyectos = proyecto_controller
-        self._terrenos = TerrenoDAO(conexion_bd)
-        self._espacios = EspacioDAO(conexion_bd)
-        self._preferencias = PreferenciasDAO(conexion_bd)
-        self._versiones = VersionLayoutDAO(conexion_bd)
+        self._proyecto_dao = ProyectoDAO(conexion_bd)
+        self._terreno_dao = TerrenoDAO(conexion_bd)
+        self._espacio_dao = EspacioDAO(conexion_bd)
+        self._preferencias_dao = PreferenciasDAO(conexion_bd)
+        self._propuesta_dao = PropuestaDAO(conexion_bd)
+        self._version_dao = VersionLayoutDAO(conexion_bd)
 
-    def _pendientes(
-        self,
+    @staticmethod
+    def _verificar_requisitos_minimos(
         terreno: dict[str, Any] | None,
         espacios: list[dict[str, Any]],
-    ) -> dict[str, str]:
-        faltan = []
+        preferencias: dict[str, Any] | None,
+    ) -> list[str]:
+        """What is still missing before a proposal can be generated (empty when ready)."""
+        pendientes: list[str] = []
         if terreno is None:
-            faltan.append("terreno")
+            pendientes.append("Registrar el terreno del proyecto (frente, fondo, área y orientación).")
+        if preferencias is None:
+            pendientes.append("Registrar las preferencias de vivienda (estilo, plantas y estacionamientos).")
         if not any(espacio["zona"] == "social" for espacio in espacios):
-            faltan.append("zona_social")
+            pendientes.append("Agregar al menos un espacio de la zona social (por ejemplo, Sala).")
         if not any(es_dormitorio(espacio["tipo"]) for espacio in espacios):
-            faltan.append("dormitorio")
+            pendientes.append("Agregar al menos un dormitorio.")
         if not any(es_bano(espacio["tipo"]) for espacio in espacios):
-            faltan.append("bano")
-        return {clave: PENDIENTES[clave] for clave in faltan}
+            pendientes.append("Agregar al menos un baño.")
+        return pendientes
 
-    def _listado(self, proyecto_id: str) -> list[dict[str, Any]]:
-        return [_resumen(version) for version in self._versiones.listar_por_proyecto(proyecto_id)]
+    def _respuesta_versiones(self, propuesta: dict[str, Any] | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Every version (newest first, each with ``es_activa``) and the active one.
 
-    def consultar_propuestas(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
-        """Pending requirements, every version, and the latest version in full."""
+        The active version is the accepted one if there is one, else the newest.
+        """
+        if propuesta is None:
+            return [], None
+        versiones = self._version_dao.listar_por_propuesta(propuesta["propuesta_id"])
+        activa = next((v for v in versiones if v["estado"] == "ACEPTADA"), versiones[0] if versiones else None)
+        for version in versiones:
+            version["es_activa"] = activa is not None and version["version_id"] == activa["version_id"]
+        return versiones, activa
+
+    def listar_versiones(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
+        """The proposal, its whole version history, the active version and what is pending."""
         with self._bd.bloqueo:
             self._proyectos.verificar_acceso(proyecto_id, usuario)
-            pendientes = self._pendientes(
-                self._terrenos.obtener_por_proyecto(proyecto_id),
-                self._espacios.listar_por_proyecto(proyecto_id),
+            pendientes = self._verificar_requisitos_minimos(
+                self._terreno_dao.obtener_por_proyecto(proyecto_id),
+                self._espacio_dao.listar_por_proyecto(proyecto_id),
+                self._preferencias_dao.obtener_por_proyecto(proyecto_id),
             )
-            versiones = self._listado(proyecto_id)
-            ultima = self._versiones.obtener_por_id(versiones[-1]["version_id"]) if versiones else None
+            propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
+            versiones, activa = self._respuesta_versiones(propuesta)
         return {
             "ok": True,
-            "pendientes": pendientes,
+            "propuesta": propuesta,
             "versiones": versiones,
-            "propuesta": _propuesta(ultima) if ultima else None,
+            "version_activa": activa,
+            "pendientes": pendientes,
         }
 
-    def obtener_version(self, proyecto_id: str, version_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
-        with self._bd.bloqueo:
-            self._proyectos.verificar_acceso(proyecto_id, usuario)
-            version = self._versiones.obtener_por_id(version_id)
-        if version is None or version["proyecto_id"] != proyecto_id:
-            raise ErrorNoEncontrado("Versión de propuesta no encontrada en el proyecto.")
-        return {"ok": True, "propuesta": _propuesta(version)}
+    def generar_propuesta(
+        self,
+        proyecto_id: str,
+        usuario: dict[str, Any],
+        variante: int | None = None,
+    ) -> dict[str, Any]:
+        """Generate the next version from the stored terreno, espacios and preferencias.
 
-    def generar_propuesta(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
-        """Generate the next major version (v1.0, v2.0, …) from the stored data."""
+        Each new version uses the next layout variant, so regenerating with the same
+        data gives a different distribution. Older drafts become OBSOLETA.
+        """
         with self._bd.transaccion():
             self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
-            terreno = self._terrenos.obtener_por_proyecto(proyecto_id)
-            espacios = self._espacios.listar_por_proyecto(proyecto_id)
-            pendientes = self._pendientes(terreno, espacios)
-            if pendientes or terreno is None:
+            terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
+            espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
+            preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
+
+            pendientes = self._verificar_requisitos_minimos(terreno, espacios, preferencias)
+            if pendientes or terreno is None or preferencias is None:
                 raise ErrorValidacion(
-                    "Faltan datos para generar la propuesta.", campos=pendientes
+                    "Faltan requisitos obligatorios antes de generar la propuesta 2D.",
+                    detalles={"pendientes": pendientes},
                 )
 
-            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
-            numero_plantas = (
-                preferencias["numero_plantas"]
-                if preferencias is not None
-                else max(espacio["planta_preferida"] for espacio in espacios)
-            )
-            try:
-                layout = generar_layout(terreno, espacios, numero_plantas)
-            except LayoutImposible as exc:
-                raise ErrorValidacion(str(exc), campos={"terreno": str(exc)}) from exc
+            for espacio in espacios:
+                minimo = EspacioController.obtener_area_minima(espacio["tipo"])
+                if float(espacio["area_deseada"]) < minimo:
+                    raise ErrorValidacion(
+                        f"El espacio '{espacio['tipo']}' no cumple el área mínima habitable ({minimo:g} m²)."
+                    )
 
-            recintos = [e for e in layout["elementos"] if e["categoria"] == "RECINTO"]
-            mayor = self._versiones.siguiente_version_mayor(proyecto_id)
-            version_id = str(uuid.uuid4())
-            creada = self._versiones.crear(
-                {
-                    "version_id": version_id,
-                    "proyecto_id": proyecto_id,
-                    "version_mayor": mayor,
-                    "version_menor": 0,
-                    "etiqueta": f"v{mayor}.0",
-                    "estado": "BORRADOR",
-                    "origen": "GENERADA",
-                    "fecha_generacion": datetime.now(timezone.utc).isoformat(),
-                    "frente": terreno["frente"],
-                    "fondo": terreno["fondo"],
-                    "retiro": terreno["retiro"],
-                    "ancho_construible": layout["ancho_construible"],
-                    "fondo_construible": layout["fondo_construible"],
-                    "numero_plantas": numero_plantas,
-                    "factor_escala": layout["factor_escala"],
-                    "area_solicitada": round(sum(e["cantidad"] * e["area_deseada"] for e in espacios), 2),
-                    "area_obtenida": round(sum(e["area_obtenida"] for e in recintos), 2),
-                    "area_circulacion": round(
-                        sum(e["area_obtenida"] for e in layout["elementos"] if e["categoria"] != "RECINTO"), 2
-                    ),
-                },
-                [
-                    {
-                        "colocado_id": str(uuid.uuid4()),
-                        "orden": elemento["orden"],
-                        "espacio_id": elemento["espacio_id"],
-                        "categoria": elemento["categoria"],
-                        "nombre": elemento["nombre"],
-                        "tipo": elemento["tipo"],
-                        "zona": elemento["zona"],
-                        "planta": elemento["planta"],
-                        "pos_x": elemento["x"],
-                        "pos_y": elemento["y"],
-                        "ancho": elemento["ancho"],
-                        "alto": elemento["alto"],
-                        "area_solicitada": elemento["area_solicitada"],
-                        "area_obtenida": elemento["area_obtenida"],
-                    }
-                    for elemento in layout["elementos"]
-                ],
+            area_construible_planta = TerrenoController.calcular_area_construible(
+                terreno["frente"], terreno["fondo"], terreno["area_total"], terreno["retiro"]
             )
-            return {
-                "ok": True,
-                "propuesta": _propuesta(creada),
-                "versiones": self._listado(proyecto_id),
-            }
+            area_construible_total = round(area_construible_planta * preferencias["numero_plantas"], 2)
+            area_solicitada = round(sum(e["cantidad"] * e["area_deseada"] for e in espacios), 2)
+            if area_solicitada > area_construible_total:
+                exceso = round(area_solicitada - area_construible_total, 2)
+                raise ErrorNegocio(
+                    f"Las áreas solicitadas ({area_solicitada:.2f} m²) superan el área construible "
+                    f"({area_construible_total:.2f} m²) por {exceso:.2f} m². Ajuste los espacios, "
+                    "el número de plantas o los retiros antes de generar.",
+                    detalles={
+                        "area_solicitada": area_solicitada,
+                        "area_construible_total": area_construible_total,
+                        "exceso_m2": exceso,
+                    },
+                )
+
+            propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
+            numero = self._version_dao.obtener_siguiente_numero(propuesta["propuesta_id"]) if propuesta else 1
+            variante_efectiva = numero - 1 if variante is None else int(variante)
+            try:
+                geometria = generar_geometria_2d(terreno, espacios, preferencias, variante_efectiva)
+            except LayoutImposible as exc:
+                raise ErrorNegocio(str(exc)) from exc
+
+            conflictos = validar_geometria(
+                geometria["espacios"], terreno["frente"], terreno["fondo"], terreno["retiro"]
+            )
+            if conflictos:
+                raise ErrorNegocio(
+                    "No se pudo ubicar la distribución sin conflictos dentro de los límites del terreno.",
+                    detalles={"conflictos": conflictos},
+                )
+
+            ahora = datetime.now(timezone.utc).isoformat()
+            if propuesta is None:
+                propuesta = self._propuesta_dao.crear(str(uuid.uuid4()), proyecto_id, "BORRADOR", ahora)
+            else:
+                self._propuesta_dao.actualizar_estado(propuesta["propuesta_id"], "BORRADOR")
+                propuesta["estado"] = "BORRADOR"
+            self._version_dao.marcar_borradores_obsoletos(propuesta["propuesta_id"])
+            balance = geometria["balance_areas"]
+            version = self._version_dao.crear(
+                version_id=str(uuid.uuid4()),
+                propuesta_id=propuesta["propuesta_id"],
+                numero=numero,
+                estado="BORRADOR",
+                area_solicitada=balance["total_solicitada"],
+                area_obtenida=balance["total_obtenida"],
+                geometria=geometria,
+                fecha_generacion=ahora,
+            )
+            self._proyecto_dao.actualizar_estado(proyecto_id, ESTADO_PROYECTO_CON_PROPUESTA)
+            versiones, activa = self._respuesta_versiones(propuesta)
+
+        version["es_activa"] = activa is not None and activa["version_id"] == version["version_id"]
+        return {
+            "ok": True,
+            "mensaje": f"Propuesta generada. Se creó la versión {version['codigo_version']}.",
+            "propuesta": propuesta,
+            "version": version,
+            "versiones": versiones,
+        }
