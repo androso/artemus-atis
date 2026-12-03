@@ -1,4 +1,4 @@
-"""Request orchestration for the 2D layout generator (US-05)."""
+"""Request orchestration for the 2D layout generator (US-05) and its editing (US-06)."""
 
 from __future__ import annotations
 
@@ -18,3 +18,19 @@ class FrmGeneradorLayout:
 
     def generar_layout(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
         return self._propuesta_controller.generar_propuesta(proyecto_id, usuario)
+
+    def regenerar_layout(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
+        return self._propuesta_controller.regenerar_propuesta(proyecto_id, usuario)
+
+    def editar_layout(
+        self, usuario: dict[str, Any], proyecto_id: str, version_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._propuesta_controller.editar_layout(proyecto_id, version_id, payload.get("espacios"), usuario)
+
+    def restaurar_version(self, usuario: dict[str, Any], proyecto_id: str, version_id: str) -> dict[str, Any]:
+        return self._propuesta_controller.restaurar_version(proyecto_id, version_id, usuario)
+
+    def comparar_versiones(
+        self, usuario: dict[str, Any], proyecto_id: str, version_id_1: str, version_id_2: str
+    ) -> dict[str, Any]:
+        return self._propuesta_controller.comparar_versiones(proyecto_id, version_id_1, version_id_2, usuario)
