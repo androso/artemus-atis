@@ -150,6 +150,12 @@ Las rutas exigen una sesión del propietario del proyecto o de un arquitecto con
 
 El editor SpacePlanner todavía no está integrado en esta rama. La acción **Exportar a SpacePlanner 2D** sigue descargando el JSON. El historial de exportaciones queda pendiente por decisión del responsable de la implementación.
 
+### Resumen de requisitos (US-10)
+
+La pestaña **Resumen** reúne el terreno, el programa de espacios y las preferencias guardadas del proyecto. El balance muestra el área solicitada, la capacidad estimada y las alertas. Cada bloque abre su pestaña de origen dentro del mismo proyecto.
+
+La ruta `GET /api/proyectos/<id>/resumen` devuelve el resumen al propietario del proyecto y al arquitecto. La ficha indica si se cumplen los requisitos previos para intentar generar una propuesta 2D. La generación comprueba la geometría y los accesos al calcular la distribución.
+
 ### Agregar tablas a la base de datos
 
 Cada módulo de `src/models/` define sus tablas en una constante `ESQUEMA_SQL`. Para agregar tablas nuevas, define esa constante en el DAO y agrega el nombre del módulo al final de `MODULOS_ESQUEMA` en `src/models/conexion.py`. `ConexionBD` crea las tablas en ese orden, así que un módulo debe ir después de los módulos cuyas tablas referencia.
