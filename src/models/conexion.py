@@ -45,6 +45,8 @@ MODULOS_ESQUEMA: tuple[str, ...] = (
     "preferencias_dao",
     "propuesta_dao",
     "version_layout_dao",
+    "revision_dao",
+    "notificacion_dao",
 )
 
 
