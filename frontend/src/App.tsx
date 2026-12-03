@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LogOut, Ruler } from 'lucide-react';
 import AuthModal from './components/AuthModal';
 import PlanEditor from './components/PlanEditor';
 import PlanosDashboard from './components/PlanosDashboard';
 import ProjectsPanel from './components/ProjectsPanel';
+import Dashboard from './components/Dashboard';
 import { ArtemusApiError, getCurrentSession, logoutArtemus } from './api/artemusClient';
 import type { PlanRecord } from './api/plansClient';
 import type { AuthSession } from './types/artemus';
@@ -54,6 +55,9 @@ export default function App() {
   ));
   const [activePlanRoute, setActivePlanRoute] = useState<ActivePlanRoute>(readPlanRoute);
   const [plansRefreshToken, setPlansRefreshToken] = useState(0);
+  const activePlanRef = useRef(activePlanRoute);
+  activePlanRef.current = activePlanRoute;
+  const beforePlanNavigate = useRef<(() => Promise<boolean>) | null>(null);
 
   useEffect(() => {
     let isActive = true;
@@ -79,9 +83,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    function handlePopState() {
-      setActivePlanRoute(readPlanRoute());
-      if (!new URLSearchParams(window.location.search).has('plan')) {
+    let navigationPending = false;
+    async function handlePopState() {
+      const current = activePlanRef.current;
+      const destination = readPlanRoute();
+      if (current.kind === 'open' && (destination.kind !== 'open' || destination.planId !== current.planId)) {
+        if (navigationPending) return;
+        navigationPending = true;
+        try {
+          if (beforePlanNavigate.current && !(await beforePlanNavigate.current())) {
+            // Keep the editor mounted and restore the plan URL if leaving was cancelled.
+            updatePlanLocation(current.planId, 'push');
+            return;
+          }
+        } finally {
+          navigationPending = false;
+        }
+      }
+      const next = readPlanRoute();
+      setActivePlanRoute(next);
+      if (next.kind === 'closed') {
+        setWorkspaceTab('plans');
         setPlansRefreshToken((current) => current + 1);
       }
     }
@@ -130,8 +152,10 @@ export default function App() {
     const accountId = appState.session.usuario.usuario_id;
     return (
       <PlanEditor
+        key={activePlanRoute.planId}
         planId={activePlanRoute.planId}
         accountId={accountId}
+        beforeNavigateRef={beforePlanNavigate}
         onClose={handleClosePlan}
       />
     );
@@ -192,6 +216,7 @@ export default function App() {
             <PlanosDashboard refreshToken={plansRefreshToken} onOpenPlan={handleOpenPlan} />
           </section>
           <section id="panel-proyectos-artemus" role="tabpanel" aria-labelledby="tab-proyectos-artemus" hidden={workspaceTab !== 'projects'}>
+            {appState.session.usuario.rol === 'PROPIETARIO' && <Dashboard key={appState.session.usuario.usuario_id} />}
             <ProjectsPanel key={appState.session.usuario.usuario_id} session={appState.session} />
           </section>
         </main>

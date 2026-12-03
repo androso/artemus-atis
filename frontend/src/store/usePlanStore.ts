@@ -334,10 +334,15 @@ export function usePlanStore({ planId, accountId }: UsePlanStoreArgs) {
   }, [mutate]);
 
   const selectFloor = useCallback((floorId: string) => {
-    mutate((plan) => plan.activeFloorId === floorId || !plan.floors.some((floor) => floor.id === floorId)
-      ? plan
-      : { ...plan, activeFloorId: floorId }, false);
-  }, [mutate]);
+    const current = recordRef.current;
+    if (!current || current.activeFloorId === floorId || !current.floors.some(floor => floor.id === floorId)) return;
+    // A reader can inspect any floor without mutating the shared document.
+    if (current.access === 'read') {
+      publishRecord({ ...current, activeFloorId: floorId });
+      return;
+    }
+    mutate(plan => ({ ...plan, activeFloorId: floorId }), false);
+  }, [mutate, publishRecord]);
 
   const addFloor = useCallback(() => {
     mutate((plan) => {

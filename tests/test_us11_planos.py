@@ -99,6 +99,20 @@ class TestUS11PlanosHTTP(unittest.TestCase):
         self.reader = self._register_user("Caro Lectora", "caro@example.com")
         self.editor = self._register_user("Dani Editor", "dani@example.com")
 
+    def test_plan_deep_links_return_application_html(self) -> None:
+        for path in ("/", "/propietario?plan=demo-plan", "/arquitecto?plan=demo-plan"):
+            with self.subTest(path=path):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                try:
+                    conn.request("GET", path)
+                    response = conn.getresponse()
+                    body = response.read()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("text/html", response.getheader("Content-Type"))
+                    self.assertIn(b"html", body.lower())
+                finally:
+                    conn.close()
+
     def _start_server(self, *, seed_plans: bool) -> None:
         self.server = create_server(
             host="127.0.0.1",

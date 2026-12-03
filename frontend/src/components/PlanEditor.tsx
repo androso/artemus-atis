@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { ArrowLeft, Download, Maximize2, Pencil, Plus, Redo2, Undo2 } from 'lucide-react';
 import { usePlanStore, type PlanSaveStatus } from '../store/usePlanStore';
 import type { Floor, Plan, Point, UnitSystem, Wall } from '../types/plan';
@@ -8,6 +8,7 @@ export interface PlanEditorProps {
   planId: string;
   accountId: string;
   onClose?: () => void;
+  beforeNavigateRef?: RefObject<(() => Promise<boolean>) | null>;
 }
 
 interface Bounds {
@@ -286,7 +287,7 @@ function PlanPreview({ floor, units, gridStepCm, zoomPct, wallMode, pendingPoint
   );
 }
 
-export default function PlanEditor({ planId, accountId, onClose }: PlanEditorProps) {
+export default function PlanEditor({ planId, accountId, onClose, beforeNavigateRef }: PlanEditorProps) {
   const store = usePlanStore({ planId, accountId });
   const [zoomPct, setZoomPct] = useState(100);
   const [wallMode, setWallMode] = useState(false);
@@ -340,6 +341,26 @@ export default function PlanEditor({ planId, accountId, onClose }: PlanEditorPro
     return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
   }, [plan?.access, store.saveStatus]);
 
+  const confirmLeave = useCallback(async () => {
+    if (!canWrite) return true;
+    if (isClosing) return false;
+    setIsClosing(true);
+    try {
+      if (await store.flushNow()) return true;
+      return window.confirm(plan?.access === 'owner'
+        ? 'Hay cambios sin guardar. ¿Deseas salir y conservar el borrador local si está disponible?'
+        : 'Hay cambios sin guardar. Si sales, los cambios pendientes se perderán. ¿Deseas continuar?');
+    } finally { setIsClosing(false); }
+  }, [canWrite, store.saveStatus, store.flushNow, isClosing, plan?.access]);
+
+  useEffect(() => {
+    if (!beforeNavigateRef) return;
+    beforeNavigateRef.current = confirmLeave;
+    return () => {
+      if (beforeNavigateRef.current === confirmLeave) beforeNavigateRef.current = null;
+    };
+  }, [beforeNavigateRef, confirmLeave]);
+
   if (store.loadState === 'loading') {
     return <section className="plan-editor-loading" aria-live="polite"><p>Cargando plano…</p></section>;
   }
@@ -381,17 +402,7 @@ export default function PlanEditor({ planId, accountId, onClose }: PlanEditorPro
   }
 
   async function requestClose() {
-    if (!onClose || isClosing) return;
-    if (!canWrite || store.saveStatus === 'saved') {
-      onClose();
-      return;
-    }
-    setIsClosing(true);
-    const saved = await store.flushNow();
-    setIsClosing(false);
-    if (saved || window.confirm('Hay cambios sin guardar. ¿Deseas salir y conservar el borrador local si está disponible?')) {
-      onClose();
-    }
+    if (onClose && await confirmLeave()) onClose();
   }
 
   const status = isReadOnly ? 'Solo lectura' : statusLabel(store.saveStatus);

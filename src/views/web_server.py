@@ -263,6 +263,21 @@ def create_server(
             frm_terreno = self._server.context.frm_terreno
             frm_generador = self._server.context.frm_generador_layout
 
+            auditoria = re.fullmatch(r"/api/proyectos/([A-Za-z0-9-]{1,64})/(auditoria|revision)", path)
+            if auditoria:
+                usuario = self._usuario_actual()
+                if auditoria[2] == "auditoria" and method == "GET":
+                    self._send_json(HTTPStatus.OK, frm_generador.obtener_ficha_auditoria(usuario, auditoria[1]))
+                elif auditoria[2] == "revision" and method == "POST":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is not None:
+                        self._send_json(HTTPStatus.CREATED, frm_generador.registrar_revision(usuario, auditoria[1], payload))
+                else:
+                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
             exportacion = RUTA_EXPORTACION.fullmatch(path)
             if exportacion is not None and method == "GET":
                 usuario = self._usuario_actual()
@@ -549,6 +564,46 @@ def create_server(
         def _dispatch(self, method: str) -> None:
             path = self._api_path()
             try:
+                if (path in ("/", "/propietario", "/arquitecto") or path.startswith("/assets/")) and method == "GET":
+                    from pathlib import Path
+                    import mimetypes
+                    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+                    es_ruta_app = path in ("/", "/propietario", "/arquitecto")
+                    archivo = (dist / ("index.html" if es_ruta_app else path.lstrip("/"))).resolve()
+                    if not archivo.is_relative_to(dist.resolve()):
+                        self._send_error(HTTPStatus.NOT_FOUND, "Archivo no encontrado.")
+                        return
+                    if archivo.is_file():
+                        contenido = archivo.read_bytes()
+                        mime = "text/html; charset=utf-8" if es_ruta_app else mimetypes.guess_type(archivo.name)[0] or "application/octet-stream"
+                    elif es_ruta_app:
+                        contenido = b'<!doctype html><html lang="es"><title>Artemus</title><body>Artemus API. Inicie el frontend con npm --prefix frontend run dev.</body></html>'
+                        mime = "text/html; charset=utf-8"
+                    else:
+                        self._send_error(HTTPStatus.NOT_FOUND, "Archivo no encontrado.")
+                        return
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(contenido)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(contenido)
+                    return
+
+                notificacion = re.fullmatch(r"/api/notificaciones/([A-Za-z0-9-]{1,64})/leer", path)
+                if path == "/api/notificaciones" or notificacion:
+                    usuario = self._usuario_actual()
+                    frm = self._server.context.frm_generador_layout
+                    if path == "/api/notificaciones" and method == "GET":
+                        self._send_json(HTTPStatus.OK, frm.listar_notificaciones(usuario))
+                    elif notificacion and method == "POST":
+                        if not self._read_empty_body("El cuerpo debe estar vacío."):
+                            return
+                        self._send_json(HTTPStatus.OK, frm.marcar_notificacion_leida(usuario, notificacion[1]))
+                    else:
+                        self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    return
+
                 if path == "/api/auth/register" and method == "POST":
                     if not self._check_mutation():
                         return

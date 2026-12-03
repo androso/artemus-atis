@@ -5,6 +5,7 @@ import EspaciosPanel from './EspaciosPanel';
 import PreferenciasPanel from './PreferenciasPanel';
 import PropuestaPanel from './PropuestaPanel';
 import TerrenoForm from './TerrenoForm';
+import RevisionPanel from './RevisionPanel';
 
 interface ArtemusProjectPanelProps {
   project: ArtemusProject;
@@ -21,14 +22,14 @@ const STAGES = [
   { id: 'preferencias', label: '3. Preferencias', enabled: true },
   { id: 'resumen', label: '4. Resumen', enabled: false },
   { id: 'propuesta', label: '5. Propuesta 2D', enabled: true },
-  { id: 'revision', label: '6. Revisión', enabled: false },
+  { id: 'revision', label: '6. Revisión', enabled: true },
 ] as const;
 
 type Stage = (typeof STAGES)[number]['id'];
 
 export default function ArtemusProjectPanel({ project, readOnly, canExport, onBack, onAccepted }: ArtemusProjectPanelProps) {
-  const pendienteRevision = project.estado === 'ACEPTADA_PENDIENTE_REVISION';
-  const [activeStage, setActiveStage] = useState<Stage>(readOnly && pendienteRevision ? 'revision' : 'terreno');
+  const requisitosCongelados = ['ACEPTADA_PENDIENTE_REVISION', 'APROBADO', 'REQUIERE_AJUSTES'].includes(project.estado);
+  const [activeStage, setActiveStage] = useState<Stage>(readOnly ? 'revision' : 'terreno');
 
   return (
     <section className="workspace-card" aria-labelledby="project-title">
@@ -44,7 +45,7 @@ export default function ArtemusProjectPanel({ project, readOnly, canExport, onBa
 
       <nav className="stage-tabs" aria-label="Etapas del proyecto">
         {STAGES.map((stage) => {
-          const enabled = stage.enabled || (stage.id === 'revision' && pendienteRevision);
+          const enabled = stage.enabled;
           return (
             <button
               key={stage.id}
@@ -61,20 +62,14 @@ export default function ArtemusProjectPanel({ project, readOnly, canExport, onBa
         })}
       </nav>
 
-      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || pendienteRevision} />}
-      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
-      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || requisitosCongelados} />}
+      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
+      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
       {activeStage === 'propuesta' && (
         <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} canExport={canExport} onAccepted={onAccepted} />
       )}
-      {activeStage === 'revision' && pendienteRevision && (
-        <section aria-labelledby="revision-titulo">
-          <h2 id="revision-titulo">Aceptada — Pendiente de revisión</h2>
-          <button className="button button-quiet" type="button" onClick={() => setActiveStage('propuesta')}>
-            Abrir propuesta aceptada
-          </button>
-        </section>
-      )}
+      {activeStage === 'revision' && <RevisionPanel key={project.proyecto_id} project={project} isArchitect={readOnly} onReviewed={onAccepted} />}
+
     </section>
   );
 }
