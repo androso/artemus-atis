@@ -26,24 +26,67 @@ permanezca en los modelos.
 
 ---
 
-## Ejecutar el registro y el inicio de sesión
+## Arquitectura en tres capas
 
-1. Inicia la API con Python 3 desde la raíz del repositorio.
+La aplicación sigue la arquitectura de la Práctica 06. Las vistas reciben solicitudes,
+llaman a los controladores y preparan las respuestas. Los controladores aplican las
+reglas de negocio y coordinan las transacciones. Los DAO de `src/models/` poseen el
+SQL y acceden a SQLite a través de `ConexionBD`.
 
-   ```sh
-   python -m src.views.web_server --port 8000 --db artemus.db
-   ```
+```text
+Frontend ──HTTP──> src/views/ ──> src/controllers/ ──> src/models/ ──> SQLite
+                         │              │                  │
+                  validar formato   reglas y flujo      SQL y datos
+```
 
-2. En otra terminal con Node.js 22 o 24, instala las dependencias de la interfaz e inicia Vite.
+`src/bootstrap.py` crea la conexión, los controladores y las vistas y los conecta con
+el servidor HTTP. El código de planos libres sigue las mismas capas: sus DAO están en
+`src/models/`, la validación y la exportación se coordinan desde `src/controllers/`,
+y `src/views/web_server.py` expone la API autenticada. Los módulos de `backend/` solo
+mantienen compatibilidad con imports existentes; no implementan SQL ni reglas.
 
-   ```sh
-   npm --prefix frontend ci
-   npm --prefix frontend run dev
-   ```
+Las pruebas de `tests/test_architecture.py` protegen la dirección de dependencias,
+verifican que los modelos sean los únicos módulos de la aplicación que contienen SQL
+y `sqlite3`, y comprueban los puntos de entrada y el endpoint de salud.
 
-3. Abre la dirección que muestra Vite. Registra una cuenta como propietario o arquitecto. Al iniciar sesión, Artemus abre el panel del rol asociado a la cuenta.
+## Iniciar Artemus
 
-Para probar las cuentas de demostración, agrega `--seed-demo` al comando de la API y usa una base de datos local. El formulario ofrece acceso directo a ambas cuentas.
+Desde la raíz del repositorio, instala las dependencias de la interfaz e inicia el
+servidor de la aplicación:
+
+```sh
+npm --prefix frontend ci
+python run.py --port 8000
+```
+
+`run.py` delega en `app.py`, que construye la aplicación desde `src/bootstrap.py` y
+arranca el servidor de `src/views/web_server.py`. El servidor responde en
+`http://127.0.0.1:8000`; la ruta `/api/health` permite comprobar que está activo.
+Si `frontend/dist` existe, el servidor entrega la interfaz compilada. Para desarrollar
+la interfaz con Vite, en otra terminal ejecuta:
+
+```sh
+npm --prefix frontend run dev
+```
+
+Abre la dirección que muestra Vite y registra una cuenta de propietario o arquitecto.
+Al iniciar sesión, Artemus abre el panel asociado a la cuenta.
+
+Opciones del servidor:
+
+- `--db` el archivo SQLite para proyectos Artemus y autenticación.
+- `--plans-db` el archivo SQLite de planos libres.
+- `--exports-dir` el destino de las exportaciones de proyectos.
+- `--no-seed` desactiva los planos libres de ejemplo. `--seed-demo` crea las cuentas y el proyecto de ejemplo de Artemus.
+
+Para correr la aplicación sin datos de demostración, usa `python run.py --no-seed`.
+Usa bases de datos locales para cualquier prueba con las cuentas demo.
+
+## Ejecutar registro e inicio de sesión
+
+El primer inicio de sesión requiere una conexión a la API y a la base SQLite configurada.
+Registra una cuenta como propietario o arquitecto. Al iniciar sesión, la aplicación abre
+el panel correspondiente al rol de la cuenta.
 
 ### API de autenticación
 

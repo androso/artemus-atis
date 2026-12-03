@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
-import threading
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from backend.db import PlanValidationError, validate_plan
-from backend.export_pdf import generate_plan_pdf
-from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
+from src.bootstrap import ArtemusAppContext, crear_aplicacion
 from src.controllers.exceptions import (
     ErrorAutenticacion,
     ErrorConflictoPlan,
@@ -122,11 +118,13 @@ def create_server(
     reloj: Callable[[], float] | None = None,
     plans_db_path: str = ":memory:",
     seed_plans: bool = True,
+    exports_dir: str = "exports",
 ) -> ThreadingHTTPServer:
     """Build and bind the auth server; ``port=0`` selects an available port."""
     context = crear_aplicacion(
         db_path=db_path, jwt_secret=jwt_secret, reloj=reloj,
         plans_db_path=plans_db_path, seed_plans=seed_plans,
+        directorio_exportacion=exports_dir,
     )
     secure_cookie = _truthy(os.environ.get("ARTEMUS_COOKIE_SECURE")) if cookie_secure is None else cookie_secure
     trusted_origins = _configured_origins(allowed_origins)
@@ -578,6 +576,13 @@ def create_server(
         def _dispatch(self, method: str) -> None:
             path = self._api_path()
             try:
+                if path == "/api/health" and method == "GET":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "servicio": "Artemus + SpacePlanner 2D"},
+                    )
+                    return
+
                 if (path in ("/", "/propietario", "/arquitecto") or path.startswith("/assets/")) and method == "GET":
                     from pathlib import Path
                     import mimetypes
@@ -680,21 +685,10 @@ def create_server(
                     payload = self._read_json()
                     if payload is None:
                         return
-                    try:
-                        plan = validate_plan(payload.get("plan"))
-                    except PlanValidationError as exc:
-                        raise ErrorValidacion(f"{exc.field}: {exc}") from exc
                     options = payload.get("options", {})
-                    if not isinstance(options, dict):
-                        raise ErrorValidacion("Opciones de exportación inválidas.")
-                    if options.get("paperSize", "A4") not in ("A4", "letter"):
-                        raise ErrorValidacion("Tamaño de papel inválido.")
-                    for key in ("blackAndWhite", "includeDimensions", "includeLabels", "includeSchedule"):
-                        if key in options and not isinstance(options[key], bool):
-                            raise ErrorValidacion(f"{key} debe ser booleano.")
-                    if "floorId" in options and not any(f["id"] == options["floorId"] for f in plan["floors"]):
-                        raise ErrorValidacion("Planta inválida.")
-                    contenido = generate_plan_pdf(plan, options)
+                    contenido = self._server.context.planos.generar_pdf(
+                        payload.get("plan"), options
+                    )
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "application/pdf")
                     self.send_header("Content-Disposition", 'attachment; filename="plano.pdf"')
@@ -765,29 +759,11 @@ def create_server(
         raise
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Servidor HTTP de autenticación Artemus.")
-    parser.add_argument("--host", default="127.0.0.1", help="Dirección de escucha (predeterminado: 127.0.0.1).")
-    parser.add_argument("--port", type=int, default=8000, help="Puerto HTTP (predeterminado: 8000).")
-    parser.add_argument("--db", default="artemus.db", help="Ruta del archivo SQLite.")
-    parser.add_argument("--seed-demo", action="store_true", help="Crear las dos cuentas demo de forma idempotente.")
-    parser.add_argument("--plans-db", default="spaceplanner.db", help="Archivo SQLite de planos libres.")
-    parser.add_argument("--no-seed", action="store_true", help="Desactivar los planos libres de ejemplo.")
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    """Keep the historical module entry point while the CLI lives in app.py."""
+    from app import main as app_main
 
-    server = create_server(
-        host=args.host, port=args.port, db_path=args.db,
-        plans_db_path=args.plans_db, seed_plans=not args.no_seed,
-    )
-    try:
-        if args.seed_demo:
-            poblar_datos_demo(server.context)
-        print(f"Artemus auth API escuchando en http://{args.host}:{server.server_address[1]}")
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    return app_main(argv)
 
 
 if __name__ == "__main__":
