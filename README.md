@@ -59,6 +59,27 @@ Reglas del terreno:
 
 Los errores de validación responden 400 con el detalle de cada campo en `campos`.
 
+### API de propuesta conceptual 2D (US-05)
+
+La propuesta se genera con los datos guardados del proyecto: terreno, espacios y preferencias. El cuerpo del `POST` va vacío.
+
+| Método y ruta | Resultado |
+|---|---|
+| `GET /api/proyectos/<id>/propuestas` | Devuelve los `pendientes`, la lista de `versiones` y la última versión completa en `propuesta` (o `null`). |
+| `POST /api/proyectos/<id>/propuestas` | Genera la siguiente versión mayor (`v1.0`, `v2.0`, …). Solo para el propietario. |
+| `GET /api/proyectos/<id>/propuestas/<version_id>` | Devuelve una versión completa. |
+
+Antes de generar, la API exige un terreno registrado, al menos un espacio de la zona social, un dormitorio y un baño. Si falta algo, responde 400 y lista lo que falta en `campos`; el `GET` devuelve esa misma lista en `pendientes`.
+
+Cómo se distribuye cada planta (`src/controllers/layout_engine.py`):
+
+- Las medidas están en metros. `x` recorre el frente y `y` va de la calle (0) al fondo.
+- Los recintos se colocan dentro del rectángulo construible, que empieza en el retiro y tiene el área de `area_construible_planta`. Se ordenan en filas por zona desde la calle: social, servicio y privada.
+- Un vestíbulo recorre el lado izquierdo y los pasillos separan las filas, así que cada fila da a un pasillo. Si la casa tiene más de una planta, la escalera ocupa el mismo lugar en todas.
+- Si los espacios caben, cada recinto conserva el área solicitada. Si no caben, todos los recintos de la planta se reducen en la misma proporción. La respuesta lo indica en `factor_escala` y en una `advertencia`. Si tendrían que quedar por debajo del 25 % de su área, la API rechaza la generación.
+
+Cada respuesta incluye `elementos` (recintos, pasillos, vestíbulo y escalera, con su posición y medidas) y `balance` (el área solicitada frente a la obtenida de cada espacio). Una versión no se puede modificar: la base de datos rechaza cualquier cambio en su geometría y solo permite cambiar su `estado`, para US-07. Regenerar crea una versión nueva y conserva las anteriores.
+
 ### Agregar tablas a la base de datos
 
 Cada módulo de `src/models/` define sus tablas en una constante `ESQUEMA_SQL`. Para agregar tablas nuevas, define esa constante en el DAO y agrega el nombre del módulo al final de `MODULOS_ESQUEMA` en `src/models/conexion.py`. `ConexionBD` crea las tablas en ese orden, así que un módulo debe ir después de los módulos cuyas tablas referencia.
