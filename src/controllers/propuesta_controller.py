@@ -85,12 +85,12 @@ class PropuestaController:
         verifica geometría sin solapes; y persiste propuesta + versión + estado del
         proyecto en una sola transacción (commit o rollback).
         """
-        proyecto = self._proyecto_dao.obtener_por_id(proyecto_id)
-        if not proyecto:
-            raise ErrorNoEncontrado("Proyecto no encontrado.")
-
         self._bd.iniciar_transaccion()
         try:
+            proyecto = self._proyecto_dao.obtener_por_id(proyecto_id)
+            if not proyecto:
+                raise ErrorNoEncontrado("Proyecto no encontrado.")
+
             terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
             espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
             preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
@@ -186,13 +186,13 @@ class PropuestaController:
             )
 
             self._proyecto_dao.actualizar_estado(proyecto_id, "CON_PROPUESTA")
+            versiones = self._version_dao.listar_por_propuesta(propuesta["id"])
             self._bd.commit()
         except Exception:
             if self._bd.en_transaccion:
                 self._bd.rollback()
             raise
 
-        versiones = self._version_dao.listar_por_propuesta(propuesta["id"])
         return {
             "ok": True,
             "mensaje": f"Propuesta generada. Se creó la versión {version['numero']}.",
