@@ -173,7 +173,7 @@ class PreferenciasController:
         distribucion_niveles: Any,
     ) -> dict[str, Any]:
         with self._bd.transaccion():
-            self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
+            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
             espacios_actuales = self._espacios.listar_por_proyecto(proyecto_id)
             estilo_v, plantas_v, estacionamientos_v, ampliacion_v, distribucion_v = self._validar(
                 estilo,

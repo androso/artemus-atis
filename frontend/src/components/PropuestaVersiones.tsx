@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CircleAlert, FolderOpen, GitCompareArrows, History, RotateCcw, Save, X } from 'lucide-react';
+import { CircleAlert, FolderOpen, GitCompareArrows, History, Lock, RotateCcw, Save, X } from 'lucide-react';
 import { ArtemusApiError, compareVersions } from '../api/artemusClient';
 import { formatArea } from '../espacios/validation';
 import { formatMetros, origenVersion } from '../propuesta/edicion';
@@ -143,6 +143,7 @@ interface HistorialVersionesProps {
   ocupado: boolean;
   onAbrir: (versionId: string) => void;
   onRestaurar: (version: VersionLayout) => void;
+  onAceptar?: (version: VersionLayout) => void;
 }
 
 /** Every version, newest first. Nothing here is ever rewritten or deleted. */
@@ -153,6 +154,7 @@ export function HistorialVersiones({
   ocupado,
   onAbrir,
   onRestaurar,
+  onAceptar,
 }: HistorialVersionesProps) {
   return (
     <section className="spaces-list-section propuesta-historial" aria-labelledby="propuesta-historial-heading">
@@ -191,6 +193,7 @@ export function HistorialVersiones({
                   </th>
                   <td>
                     <span className={`version-chip version-${version.estado.toLowerCase()}`}>
+                      {version.estado === 'ACEPTADA' && <Lock size={13} aria-hidden="true" />}
                       {ETIQUETAS_ESTADO[version.estado]}
                     </span>
                   </td>
@@ -208,6 +211,17 @@ export function HistorialVersiones({
                     >
                       <FolderOpen size={13} aria-hidden="true" /> Abrir 2D
                     </button>
+                    {!readOnly && onAceptar && !versiones.some((v) => v.estado === 'ACEPTADA') && version.estado === 'BORRADOR' && (
+                      <button
+                        className="button button-quiet"
+                        type="button"
+                        disabled={ocupado}
+                        aria-label={`Aceptar propuesta ${version.codigo_version}`}
+                        onClick={() => onAceptar(version)}
+                      >
+                        <Lock size={13} aria-hidden="true" /> Aceptar propuesta
+                      </button>
+                    )}
                     {!readOnly && version.estado !== 'BORRADOR' && (
                       <button
                         className="button button-quiet"

@@ -77,6 +77,7 @@ def poblar_datos_demo(ctx: ArtemusAppContext) -> dict[str, str]:
         ("Steisy Benítez", "propietario@artemus.app", "PROPIETARIO"),
         ("Arq. Isaac Medrano", "arquitecto@artemus.app", "ARQUITECTO"),
     )
+    propietario_nuevo = False
     for nombre, correo, rol in cuentas:
         if ctx.auth_controller.usuario_existe(correo):
             continue
@@ -91,7 +92,10 @@ def poblar_datos_demo(ctx: ArtemusAppContext) -> dict[str, str]:
             # A concurrent startup can win the same unique-email insert.
             if not ctx.auth_controller.usuario_existe(correo):
                 raise
-    _poblar_proyecto_demo(ctx, "propietario@artemus.app")
+        else:
+            propietario_nuevo = propietario_nuevo or rol == "PROPIETARIO"
+    if propietario_nuevo:
+        _poblar_proyecto_demo(ctx, "propietario@artemus.app")
     return {"propietario": "propietario@artemus.app", "arquitecto": "arquitecto@artemus.app"}
 
 
@@ -111,9 +115,6 @@ def _poblar_proyecto_demo(ctx: ArtemusAppContext, correo: str) -> None:
     """Create the demo project once: a 12×18 m plot, its spaces, preferences and v1."""
     usuario = UsuarioDAO(ctx.conexion_bd).obtener_por_correo(correo)
     if usuario is None:
-        return
-    proyectos = ctx.proyecto_controller.listar_proyectos(usuario)["proyectos"]
-    if any(proyecto["nombre"] == PROYECTO_DEMO for proyecto in proyectos):
         return
     proyecto_id = ctx.proyecto_controller.crear_proyecto(
         usuario, PROYECTO_DEMO, "Vivienda de ejemplo con propuesta 2D inicial."

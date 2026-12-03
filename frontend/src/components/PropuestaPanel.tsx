@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CircleAlert, Download, LayoutGrid, PencilRuler, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, CircleAlert, Download, LayoutGrid, Lock, PencilRuler, TriangleAlert } from 'lucide-react';
 import {
+  acceptVersionLayout,
   ArtemusApiError,
   conflictosDe,
   editVersionLayout,
@@ -29,10 +30,11 @@ import { BarraEdicion, ComparadorVersiones, HistorialVersiones } from './Propues
 interface PropuestaPanelProps {
   project: ArtemusProject;
   readOnly: boolean;
+  onAccepted?: (estado: string) => void;
 }
 
 type LoadState = 'loading' | 'ready' | 'failed';
-type Accion = 'generar' | 'restaurar' | 'guardar';
+type Accion = 'generar' | 'restaurar' | 'guardar' | 'aceptar';
 
 /** A manual edit in progress (US-06): a working copy of the base version's spaces. */
 interface EstadoEdicion {
@@ -182,7 +184,7 @@ function descargarPlanSpacePlanner(project: ArtemusProject, version: VersionLayo
   URL.revokeObjectURL(url);
 }
 
-export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProps) {
+export default function PropuestaPanel({ project, readOnly, onAccepted }: PropuestaPanelProps) {
   const projectId = project.proyecto_id;
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [consulta, setConsulta] = useState<PropuestaResponse | null>(null);
@@ -193,6 +195,12 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [porAceptar, setPorAceptar] = useState<VersionLayout | null>(null);
+  const dialogo = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    if (porAceptar) dialogo.current?.showModal();
+  }, [porAceptar]);
 
   useEffect(() => {
     let isActive = true;
@@ -271,6 +279,24 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
     }
   }
 
+  async function confirmarAceptacion(version: VersionLayout) {
+    dialogo.current?.close();
+    setPorAceptar(null);
+    setAccion('aceptar');
+    setServerError(null);
+    setSuccessMessage(null);
+    try {
+      const resultado = await acceptVersionLayout(projectId, version.version_id, true);
+      mostrarResultado(resultado, true);
+      onAccepted?.(resultado.estado_proyecto);
+    } catch (error: unknown) {
+      const conflictos = conflictosDe(error).map((conflicto) => conflicto.mensaje);
+      setServerError([getErrorMessage(error), ...conflictos].join(' '));
+    } finally {
+      setAccion(null);
+    }
+  }
+
   function iniciarEdicion(base: VersionLayout) {
     setEdicion({ base, espacios: base.geometria.espacios.map((e) => ({ ...e })), seleccionadoId: null, conflictosServidor: [] });
     setServerError(null);
@@ -321,6 +347,8 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
   }
 
   const ocupado = accion !== null || edicion !== null;
+  const congelada = consulta.propuesta?.estado === 'ACEPTADA_PENDIENTE_REVISION';
+  const soloLectura = readOnly;
   const hayPendientes = consulta.pendientes.length > 0;
   const version = edicion?.base
     ?? consulta.versiones.find((v) => v.version_id === seleccionadaId)
@@ -332,7 +360,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
     : version?.geometria;
   const plantas = geometria ? plantasDe(geometria) : [];
   const seleccionado = edicion?.espacios.find((e) => e.id === edicion.seleccionadoId) ?? null;
-  const editable = !readOnly && version !== undefined && version !== null && version.estado !== 'ACEPTADA';
+  const editable = !soloLectura && version !== undefined && version !== null && version.estado !== 'ACEPTADA';
   const textoGenerar = accion === 'generar'
     ? 'Generando…'
     : consulta.versiones.length > 0 ? 'Regenerar alternativa' : 'Generar propuesta 2D';
@@ -349,7 +377,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             versión nueva en el historial.
           </p>
         </div>
-        {!readOnly && (
+        {!soloLectura && (
           <button
             className="button button-primary"
             type="button"
@@ -362,7 +390,28 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
         )}
       </header>
 
-      {!readOnly && <PropuestaPendientes pendientes={consulta.pendientes} />}
+      {!soloLectura && <PropuestaPendientes pendientes={consulta.pendientes} />}
+      {congelada && !readOnly && <p className="banner" role="status">La versión aceptada sigue activa durante la revisión. Puede restaurarla como copia editable o generar alternativas sin modificarla.</p>}
+      {porAceptar && (
+        <dialog
+          ref={dialogo}
+          className="aceptacion-dialogo"
+          aria-labelledby="aceptacion-titulo"
+          aria-describedby="aceptacion-aviso"
+          onClose={() => setPorAceptar(null)}
+        >
+          <h3 id="aceptacion-titulo">Aceptar propuesta {porAceptar.codigo_version}</h3>
+          <p id="aceptacion-aviso">
+            La distribución quedará congelada en modo de solo lectura y el proyecto pasará a revisión del arquitecto.
+          </p>
+          <form method="dialog" className="edicion-barra-acciones">
+            <button className="button button-quiet" autoFocus>Cancelar</button>
+            <button className="button button-primary" type="button" onClick={() => void confirmarAceptacion(porAceptar)}>
+              Confirmar aceptación
+            </button>
+          </form>
+        </dialog>
+      )}
       {successMessage && (
         <p className="banner banner-success" role="status">
           <CheckCircle2 size={16} aria-hidden="true" /> {successMessage}
@@ -390,9 +439,16 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
               }}
             />
             <span className={`version-chip version-${version.estado.toLowerCase()}`} aria-live="polite">
+              {version.estado === 'ACEPTADA' && <Lock size={13} aria-hidden="true" />}
               {version.codigo_version} · {ETIQUETAS_ESTADO[version.estado]}{version.es_activa ? ' · Activa' : ''}
               {' · '}{origenVersion(version)}
             </span>
+            {version.estado === 'ACEPTADA' && <span className="version-chip">Solo lectura (congelada)</span>}
+            {!soloLectura && !congelada && !edicion && version.estado === 'BORRADOR' && (
+              <button className="button button-primary" type="button" disabled={ocupado} onClick={() => setPorAceptar(version)}>
+                <Lock size={14} aria-hidden="true" /> Aceptar propuesta
+              </button>
+            )}
             {editable && !edicion && (
               <button
                 className="button button-quiet"
@@ -520,7 +576,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
           <HistorialVersiones
             versiones={consulta.versiones}
             seleccionadaId={version.version_id}
-            readOnly={readOnly}
+            readOnly={soloLectura}
             ocupado={ocupado}
             onAbrir={(versionId) => {
               setSeleccionadaId(versionId);
@@ -528,6 +584,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
               setSuccessMessage(null);
             }}
             onRestaurar={(origen) => void handleRestaurar(origen)}
+            onAceptar={congelada ? undefined : setPorAceptar}
           />
 
           {consulta.versiones.length > 1 && (

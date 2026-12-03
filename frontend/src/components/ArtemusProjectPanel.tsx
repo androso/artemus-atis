@@ -10,6 +10,7 @@ interface ArtemusProjectPanelProps {
   project: ArtemusProject;
   readOnly: boolean;
   onBack: () => void;
+  onAccepted: (estado: string) => void;
 }
 
 /** Project stages currently available in the workspace. */
@@ -22,14 +23,11 @@ const STAGES = [
   { id: 'revision', label: '6. Revisión', enabled: false },
 ] as const;
 
-type EnabledStage = Extract<(typeof STAGES)[number], { enabled: true }>['id'];
+type Stage = (typeof STAGES)[number]['id'];
 
-function isEnabledStage(id: (typeof STAGES)[number]['id']): id is EnabledStage {
-  return STAGES.some((stage) => stage.id === id && stage.enabled);
-}
-
-export default function ArtemusProjectPanel({ project, readOnly, onBack }: ArtemusProjectPanelProps) {
-  const [activeStage, setActiveStage] = useState<EnabledStage>('terreno');
+export default function ArtemusProjectPanel({ project, readOnly, onBack, onAccepted }: ArtemusProjectPanelProps) {
+  const pendienteRevision = project.estado === 'ACEPTADA_PENDIENTE_REVISION';
+  const [activeStage, setActiveStage] = useState<Stage>(readOnly && pendienteRevision ? 'revision' : 'terreno');
 
   return (
     <section className="workspace-card" aria-labelledby="project-title">
@@ -44,29 +42,38 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack }: Artem
       </header>
 
       <nav className="stage-tabs" aria-label="Etapas del proyecto">
-        {STAGES.map((stage) => (
-          <button
-            key={stage.id}
-            type="button"
-            className={stage.id === activeStage ? 'stage-tab active' : 'stage-tab'}
-            aria-current={stage.id === activeStage ? 'step' : undefined}
-            disabled={!stage.enabled}
-            title={stage.enabled ? undefined : 'Disponible próximamente'}
-            onClick={() => {
-              if (isEnabledStage(stage.id)) {
-                setActiveStage(stage.id);
-              }
-            }}
-          >
-            {stage.label}
-          </button>
-        ))}
+        {STAGES.map((stage) => {
+          const enabled = stage.enabled || (stage.id === 'revision' && pendienteRevision);
+          return (
+            <button
+              key={stage.id}
+              type="button"
+              className={stage.id === activeStage ? 'stage-tab active' : 'stage-tab'}
+              aria-current={stage.id === activeStage ? 'step' : undefined}
+              disabled={!enabled}
+              title={enabled ? undefined : 'Disponible próximamente'}
+              onClick={() => setActiveStage(stage.id)}
+            >
+              {stage.label}
+            </button>
+          );
+        })}
       </nav>
 
-      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly} />}
-      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />}
-      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly} />}
-      {activeStage === 'propuesta' && <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} />}
+      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'propuesta' && (
+        <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} onAccepted={onAccepted} />
+      )}
+      {activeStage === 'revision' && pendienteRevision && (
+        <section aria-labelledby="revision-titulo">
+          <h2 id="revision-titulo">Aceptada — Pendiente de revisión</h2>
+          <button className="button button-quiet" type="button" onClick={() => setActiveStage('propuesta')}>
+            Abrir propuesta aceptada
+          </button>
+        </section>
+      )}
     </section>
   );
 }
