@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
 from src.controllers.exceptions import (
     ErrorAutenticacion,
+    ErrorConflictoPlan,
     ErrorNegocio,
     ErrorNoEncontrado,
     ErrorPermiso,
@@ -38,6 +39,8 @@ RUTA_VERSION = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/versiones/(?P<version_id>[A-Za-z0-9-]{1,64})"
     r"/(?P<accion>editar|restaurar|aceptar)"
 )
+RUTA_PLANO = re.compile(r"/api/plans/(?P<plan_id>[A-Za-z0-9-]{1,64})(?:/(?P<accion>duplicate|permissions))?")
+MAX_PLAN_BODY_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -114,9 +117,14 @@ def create_server(
     cookie_secure: bool | None = None,
     allowed_origins: list[str] | tuple[str, ...] | None = None,
     reloj: Callable[[], float] | None = None,
+    plans_db_path: str = ":memory:",
+    seed_plans: bool = True,
 ) -> ThreadingHTTPServer:
     """Build and bind the auth server; ``port=0`` selects an available port."""
-    context = crear_aplicacion(db_path=db_path, jwt_secret=jwt_secret, reloj=reloj)
+    context = crear_aplicacion(
+        db_path=db_path, jwt_secret=jwt_secret, reloj=reloj,
+        plans_db_path=plans_db_path, seed_plans=seed_plans,
+    )
     secure_cookie = _truthy(os.environ.get("ARTEMUS_COOKIE_SECURE")) if cookie_secure is None else cookie_secure
     trusted_origins = _configured_origins(allowed_origins)
 
@@ -172,7 +180,9 @@ def create_server(
             origin = urlsplit(normalized_origin)
             return origin.netloc.lower() == host_header
 
-        def _check_mutation(self, permit_empty_body: bool = False) -> bool:
+        def _check_mutation(
+            self, permit_empty_body: bool = False, max_body_bytes: int = MAX_BODY_BYTES
+        ) -> bool:
             if not self._trusted_mutation_origin():
                 self._send_error(HTTPStatus.FORBIDDEN, "Origen de solicitud no permitido.")
                 return False
@@ -180,7 +190,7 @@ def create_server(
             if not content_length.isdigit():
                 self._send_error(HTTPStatus.BAD_REQUEST, "Longitud de solicitud inválida.")
                 return False
-            if int(content_length) > MAX_BODY_BYTES:
+            if int(content_length) > max_body_bytes:
                 self._send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "La solicitud excede el tamaño permitido.")
                 return False
             if self.headers.get("Transfer-Encoding"):
@@ -201,7 +211,7 @@ def create_server(
             raw = self.rfile.read(content_length)
             try:
                 payload = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (ValueError, RecursionError):
                 self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo debe contener JSON válido.")
                 return None
             if not isinstance(payload, dict):
@@ -460,6 +470,82 @@ def create_server(
                 return
             self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
 
+
+        def _dispatch_planos(self, method: str, path: str) -> None:
+            planos = self._server.context.planos
+            if path == "/api/plans":
+                if method == "GET":
+                    query = parse_qs(urlsplit(self.path).query)
+                    datos = planos.listar(
+                        self._usuario_actual(),
+                        search=query.get("search", [""])[0],
+                        plan_type=query.get("type", ["all"])[0],
+                        sort=query.get("sort", ["updated"])[0],
+                    )
+                    self._send_json(HTTPStatus.OK, datos)
+                    return
+                if method == "POST":
+                    usuario = self._usuario_actual()
+                    if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
+                        return
+                    payload = self._read_json()
+                    if payload is not None:
+                        self._send_json(HTTPStatus.CREATED, planos.crear(usuario, payload))
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
+            match = RUTA_PLANO.fullmatch(path)
+            if match is None:
+                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
+                return
+
+            usuario = self._usuario_actual()
+            plan_id, accion = match["plan_id"], match["accion"]
+            if accion == "permissions":
+                if method == "GET":
+                    self._send_json(HTTPStatus.OK, planos.listar_permisos(usuario, plan_id))
+                    return
+                if method == "PUT":
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is not None:
+                        self._send_json(HTTPStatus.OK, planos.guardar_permiso(usuario, plan_id, payload))
+                    return
+            elif accion == "duplicate":
+                if method == "POST":
+                    if not self._check_mutation(permit_empty_body=True):
+                        return
+                    if int(self.headers.get("Content-Length", "0")):
+                        payload = self._read_json()
+                        if payload is None:
+                            return
+                        if payload:
+                            self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo debe estar vacío.")
+                            return
+                    self._send_json(HTTPStatus.CREATED, planos.duplicar(usuario, plan_id))
+                    return
+            elif method == "GET":
+                self._send_json(HTTPStatus.OK, planos.obtener(usuario, plan_id))
+                return
+            elif method in {"PUT", "PATCH"}:
+                if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
+                    return
+                payload = self._read_json()
+                if payload is not None:
+                    self._send_json(HTTPStatus.OK, planos.guardar(usuario, plan_id, payload))
+                return
+            elif method == "DELETE":
+                if not self._check_mutation(permit_empty_body=True):
+                    return
+                if int(self.headers.get("Content-Length", "0")):
+                    self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
+                    return
+                self._send_json(HTTPStatus.OK, planos.eliminar(usuario, plan_id))
+                return
+            self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+
         def _dispatch(self, method: str) -> None:
             path = self._api_path()
             try:
@@ -515,6 +601,10 @@ def create_server(
                     self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
                     return
 
+                if path == "/api/plans" or path.startswith("/api/plans/"):
+                    self._dispatch_planos(method, path)
+                    return
+
                 if path == "/api/proyectos" or path.startswith("/api/proyectos/"):
                     self._dispatch_proyectos(method, path)
                     return
@@ -522,6 +612,8 @@ def create_server(
                 self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
             except ErrorAutenticacion as exc:
                 self._send_error(HTTPStatus.UNAUTHORIZED, str(exc))
+            except ErrorConflictoPlan as exc:
+                self._send_error(HTTPStatus.CONFLICT, str(exc))
             except ErrorPermiso as exc:
                 self._send_error(HTTPStatus.FORBIDDEN, str(exc))
             except ErrorNoEncontrado as exc:
@@ -575,9 +667,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000, help="Puerto HTTP (predeterminado: 8000).")
     parser.add_argument("--db", default="artemus.db", help="Ruta del archivo SQLite.")
     parser.add_argument("--seed-demo", action="store_true", help="Crear las dos cuentas demo de forma idempotente.")
+    parser.add_argument("--plans-db", default="spaceplanner.db", help="Archivo SQLite de planos libres.")
+    parser.add_argument("--no-seed", action="store_true", help="Desactivar los planos libres de ejemplo.")
     args = parser.parse_args()
 
-    server = create_server(host=args.host, port=args.port, db_path=args.db)
+    server = create_server(
+        host=args.host, port=args.port, db_path=args.db,
+        plans_db_path=args.plans_db, seed_plans=not args.no_seed,
+    )
     try:
         if args.seed_demo:
             poblar_datos_demo(server.context)
