@@ -65,24 +65,38 @@ class PropuestaController:
         self._version_dao = VersionLayoutDAO(conexion_bd)
 
     @staticmethod
+    def listar_requisitos_pendientes(
+        terreno: dict[str, Any] | None,
+        espacios: list[dict[str, Any]],
+        preferencias: dict[str, Any] | None,
+    ) -> list[tuple[str, str]]:
+        """Return the generation prerequisites that are missing with their sections."""
+        pendientes: list[tuple[str, str]] = []
+        if terreno is None:
+            pendientes.append(("terreno", "Registrar el terreno del proyecto (frente, fondo, área y orientación)."))
+        if preferencias is None:
+            pendientes.append(("preferencias", "Registrar las preferencias de vivienda (estilo, plantas y estacionamientos)."))
+        if not any(espacio["zona"] == "social" for espacio in espacios):
+            pendientes.append(("espacios", "Agregar al menos un espacio de la zona social (por ejemplo, Sala)."))
+        if not any(es_dormitorio(espacio["tipo"]) for espacio in espacios):
+            pendientes.append(("espacios", "Agregar al menos un dormitorio."))
+        if not any(es_bano(espacio["tipo"]) for espacio in espacios):
+            pendientes.append(("espacios", "Agregar al menos un baño."))
+        return pendientes
+
+    @staticmethod
     def _verificar_requisitos_minimos(
         terreno: dict[str, Any] | None,
         espacios: list[dict[str, Any]],
         preferencias: dict[str, Any] | None,
     ) -> list[str]:
         """What is still missing before a proposal can be generated (empty when ready)."""
-        pendientes: list[str] = []
-        if terreno is None:
-            pendientes.append("Registrar el terreno del proyecto (frente, fondo, área y orientación).")
-        if preferencias is None:
-            pendientes.append("Registrar las preferencias de vivienda (estilo, plantas y estacionamientos).")
-        if not any(espacio["zona"] == "social" for espacio in espacios):
-            pendientes.append("Agregar al menos un espacio de la zona social (por ejemplo, Sala).")
-        if not any(es_dormitorio(espacio["tipo"]) for espacio in espacios):
-            pendientes.append("Agregar al menos un dormitorio.")
-        if not any(es_bano(espacio["tipo"]) for espacio in espacios):
-            pendientes.append("Agregar al menos un baño.")
-        return pendientes
+        return [
+            mensaje
+            for _, mensaje in PropuestaController.listar_requisitos_pendientes(
+                terreno, espacios, preferencias
+            )
+        ]
 
     def _respuesta_versiones(self, propuesta: dict[str, Any] | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         """Every version (newest first, each with ``es_activa``) and the active one.
