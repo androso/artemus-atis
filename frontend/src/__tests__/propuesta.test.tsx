@@ -220,6 +220,16 @@ describe('aceptación de propuesta US-07', () => {
     expect(editable).not.toContain('aria-label="Aceptar propuesta v1.0"');
     expect(soloLectura).not.toContain('Aceptar propuesta');
   });
+
+  it('permite restaurar una copia sin ofrecer una segunda aceptación', () => {
+    const aceptada: VersionLayout = { ...versionObsoleta, estado: 'ACEPTADA', es_activa: true };
+    const html = renderToStaticMarkup(<HistorialVersiones
+      versiones={[version, aceptada]} seleccionadaId={aceptada.version_id}
+      readOnly={false} ocupado={false} onAbrir={vi.fn()} onRestaurar={vi.fn()} onAceptar={vi.fn()}
+    />);
+    expect(html).toContain('aria-label="Restaurar v1.0 como versión de trabajo"');
+    expect(html).not.toContain('aria-label="Aceptar propuesta');
+  });
 });
 
 describe('cliente de edición y versiones US-06', () => {

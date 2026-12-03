@@ -211,7 +211,7 @@ export function HistorialVersiones({
                     >
                       <FolderOpen size={13} aria-hidden="true" /> Abrir 2D
                     </button>
-                    {!readOnly && onAceptar && version.estado === 'BORRADOR' && (
+                    {!readOnly && onAceptar && !versiones.some((v) => v.estado === 'ACEPTADA') && version.estado === 'BORRADOR' && (
                       <button
                         className="button button-quiet"
                         type="button"

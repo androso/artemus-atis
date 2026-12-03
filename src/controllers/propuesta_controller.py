@@ -4,6 +4,8 @@ conceptual 2D proposals."""
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 import uuid
 from datetime import datetime, timezone
@@ -30,12 +32,11 @@ from .layout_engine import (
     validar_distribucion,
     validar_geometria,
 )
-from .proyecto_controller import ProyectoController
+from .proyecto_controller import ESTADO_PENDIENTE_REVISION, ProyectoController
 from .terreno_controller import TerrenoController
 
 
 ESTADO_PROYECTO_CON_PROPUESTA = "CON_PROPUESTA"
-ESTADO_PENDIENTE_REVISION = "ACEPTADA_PENDIENTE_REVISION"
 # Most rooms one edit may send (a house has a few dozen at most).
 MAXIMO_ESPACIOS_EDITADOS = 200
 _PALABRAS_DORMITORIO = ("dormitorio", "habitacion", "cuarto", "recamara", "alcoba")
@@ -129,7 +130,7 @@ class PropuestaController:
         with self._bd.transaccion():
             self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
             propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
-            self._verificar_propuesta_editable(propuesta)
+            pendiente_revision = bool(propuesta and propuesta["estado"] == ESTADO_PENDIENTE_REVISION)
             terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
             espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
             preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
@@ -192,20 +193,27 @@ class PropuestaController:
                 propuesta = self._propuesta_dao.crear(
                     str(uuid.uuid4()), proyecto_id, "BORRADOR", datetime.now(timezone.utc).isoformat()
                 )
-            else:
+            elif not pendiente_revision:
                 self._propuesta_dao.actualizar_estado(propuesta["propuesta_id"], "BORRADOR")
                 propuesta["estado"] = "BORRADOR"
+            geometria["firma_requisitos"] = self._firma_requisitos(terreno, espacios, preferencias)
             geometria["version_mayor"], geometria["version_menor"] = mayor, 0
             version = self._guardar_version(propuesta, geometria)
-            self._proyecto_dao.actualizar_estado(proyecto_id, ESTADO_PROYECTO_CON_PROPUESTA)
+            if not pendiente_revision:
+                self._proyecto_dao.actualizar_estado(proyecto_id, ESTADO_PROYECTO_CON_PROPUESTA)
             return self._respuesta(
                 propuesta, version, f"Propuesta generada. Se creó la versión {version['codigo_version']}."
             )
 
     @staticmethod
-    def _verificar_propuesta_editable(propuesta: dict[str, Any] | None) -> None:
-        if propuesta and propuesta["estado"] == ESTADO_PENDIENTE_REVISION:
-            raise ErrorNegocio("La propuesta fue aceptada y es de solo lectura.")
+    def _firma_requisitos(terreno, espacios, preferencias) -> str:
+        """Bind an immutable layout to the exact requirements that generated it."""
+        datos = {
+            "terreno": {k: terreno[k] for k in ("frente", "fondo", "area_total", "orientacion", "retiro")} if terreno else None,
+            "espacios": sorted(espacios, key=lambda e: e["espacio_id"]),
+            "preferencias": preferencias,
+        }
+        return hashlib.sha256(json.dumps(datos, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def aceptar_propuesta(
         self, proyecto_id: str, version_id: str, usuario: dict[str, Any], confirmado: bool = False
@@ -218,12 +226,18 @@ class PropuestaController:
             propuesta, version = self._version_del_proyecto(proyecto_id, version_id)
             if version["estado"] != "BORRADOR":
                 raise ErrorNegocio("Solo se puede aceptar una versión en borrador.")
-            self._verificar_propuesta_editable(propuesta)
             propuesta_id = propuesta["propuesta_id"]
             if self._version_dao.obtener_aceptada(propuesta_id):
                 raise ErrorNegocio("La propuesta ya tiene una versión aceptada.")
 
             geometria = version["geometria"]
+            firma_actual = self._firma_requisitos(
+                self._terreno_dao.obtener_por_proyecto(proyecto_id),
+                self._espacio_dao.listar_por_proyecto(proyecto_id),
+                self._preferencias_dao.obtener_por_proyecto(proyecto_id),
+            )
+            if geometria.get("firma_requisitos") != firma_actual:
+                raise ErrorNegocio("Los requisitos cambiaron o la versión es anterior a su validación. Regenere la propuesta antes de aceptarla.")
             conflictos = validar_distribucion(geometria, geometria["espacios"])
             conflictos += validar_accesos(geometria["espacios"], geometria["puertas"])
             if conflictos:
@@ -348,7 +362,6 @@ class PropuestaController:
                 raise ErrorNegocio(
                     f"La versión {base['codigo_version']} fue aceptada y es de solo lectura."
                 )
-            self._verificar_propuesta_editable(propuesta)
             cambios = self._normalizar_cambios(espacios_editados, base["geometria"])
             geometria, conflictos = aplicar_edicion(base["geometria"], cambios)
             if conflictos:
@@ -380,7 +393,6 @@ class PropuestaController:
         with self._bd.transaccion():
             self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
             propuesta, origen = self._version_del_proyecto(proyecto_id, version_id)
-            self._verificar_propuesta_editable(propuesta)
             if origen["estado"] == "BORRADOR":
                 raise ErrorNegocio(f"La versión {origen['codigo_version']} ya es la versión de trabajo.")
             geometria = copy.deepcopy(origen["geometria"])

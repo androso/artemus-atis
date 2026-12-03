@@ -1282,12 +1282,62 @@ class TestUS07AceptacionHTTP(_ServidorPropuestaHTTP):
         self.assertEqual(consulta["version_activa"], body["version"])
         for path, payload in (
             (f"{ruta}/aceptar", confirmacion), (f"{ruta}/editar", {"espacios": [cambio]}),
-            (f"{self.ruta_version}/editar", {"espacios": [cambio]}), (f"{ruta}/restaurar", None),
-            (self.ruta_generar, None), (f"{self.ruta}/regenerar", None),
         ):
             with self.subTest(path=path):
                 self.assertEqual(self._request("POST", path, payload, self.duena)[0], 422)
-        self.assertEqual(self._contar("versiones_layout"), 2)
+
+        status, restaurada, _ = self._request("POST", f"{ruta}/restaurar", cookie=self.duena)
+        self.assertEqual(status, 201, restaurada)
+        copia = restaurada["version"]
+        self.assertEqual(copia["estado"], "BORRADOR")
+        self.assertEqual(copia["geometria"]["restaurada_desde"], borrador["codigo_version"])
+        cambio_copia, _ = _edicion_valida(copia["geometria"])
+        ruta_copia = f"{self.proyecto}/versiones/{copia['version_id']}"
+        status, editada, _ = self._request("POST", f"{ruta_copia}/editar", {"espacios": [cambio_copia]}, self.duena)
+        self.assertEqual(status, 201, editada)
+        self.assertEqual(self._request("POST", f"{ruta_copia}/aceptar", confirmacion, self.duena)[0], 422)
+        status, alternativa, _ = self._request("POST", f"{self.ruta}/regenerar", cookie=self.duena)
+        self.assertEqual(status, 201, alternativa)
+        self.assertEqual(alternativa["propuesta"]["estado"], "ACEPTADA_PENDIENTE_REVISION")
+        self.assertEqual(self._estado_proyecto(), "ACEPTADA_PENDIENTE_REVISION")
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.arquitecto)
+        self.assertEqual(consulta["version_activa"], body["version"])
+        self.assertEqual(self._contar("versiones_layout"), 5)
+
+    def test_requisitos_congelados_durante_revision(self) -> None:
+        self.assertEqual(self._request("POST", f"{self.ruta_version}/aceptar", {"confirmado": True}, self.duena)[0], 200)
+        _, espacios, _ = self._request("GET", f"{self.proyecto}/espacios", cookie=self.duena)
+        espacio_id = espacios["espacios"][0]["espacio_id"]
+        for metodo, path, payload in (
+            ("PUT", "terreno", {**TERRENO_BASE, "orientacion": "SUR"}),
+            ("POST", "espacios", {"tipo": "Cocina", "zona": "servicio", "cantidad": 1, "area_deseada": 12}),
+            ("PUT", f"espacios/{espacio_id}", {"tipo": "Sala", "zona": "social", "cantidad": 1, "area_deseada": 21}),
+            ("DELETE", f"espacios/{espacio_id}", None),
+            ("PUT", "preferencias", {**_preferencias(), "estacionamientos": 2}),
+        ):
+            with self.subTest(path=path, metodo=metodo):
+                estado, respuesta, _ = self._request(metodo, f"{self.proyecto}/{path}", payload, self.duena)
+                self.assertEqual(estado, 422, respuesta)
+        _, actuales, _ = self._request("GET", f"{self.proyecto}/espacios", cookie=self.duena)
+        self.assertEqual(actuales, espacios)
+
+    def test_rechaza_borradores_con_requisitos_desactualizados(self) -> None:
+        for cambiar in (
+            lambda: self._guardar_terreno({**TERRENO_BASE, "orientacion": "SUR"}),
+            lambda: self._agregar_espacio("Lavandería", "servicio", 4),
+            lambda: self._guardar_preferencias(estacionamientos=1),
+        ):
+            status, propuesta = self._generar()
+            self.assertEqual(status, 201, propuesta)
+            vid = propuesta["version"]["version_id"]
+            cambiar()
+            status, respuesta, _ = self._request("POST", f"{self.proyecto}/versiones/{vid}/aceptar", {"confirmado": True}, self.duena)
+            self.assertEqual(status, 422, respuesta)
+            self.assertIn("requisitos", respuesta["error"])
+        status, propuesta = self._generar()
+        self.assertEqual(status, 201, propuesta)
+        vid = propuesta["version"]["version_id"]
+        self.assertEqual(self._request("POST", f"{self.proyecto}/versiones/{vid}/aceptar", {"confirmado": True}, self.duena)[0], 200)
 
     def test_rechaza_conflictos_y_revierte_si_falla_la_actualizacion_del_proyecto(self) -> None:
         ruta = f"{self.ruta_version}/aceptar"
