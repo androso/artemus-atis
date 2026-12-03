@@ -14,6 +14,7 @@ interface ProjectsPanelProps {
 }
 
 type ProjectField = 'nombre' | 'descripcion';
+const ARCHITECT_REFRESH_MS = 5_000;
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof ArtemusApiError) {
@@ -41,19 +42,43 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
 
   useEffect(() => {
     let isActive = true;
-    listArtemusProjects()
-      .then((items) => {
-        if (isActive) setProjects(items);
-      })
-      .catch((error: unknown) => {
+    let isRefreshing = false;
+
+    async function refreshProjects() {
+      if (isRefreshing) return;
+      isRefreshing = true;
+      try {
+        const items = await listArtemusProjects();
+        if (!isActive) return;
+        setProjects(items);
+        setListError(null);
+        if (!isOwner) {
+          setSelected((current) => current
+            ? items.find((project) => project.proyecto_id === current.proyecto_id) ?? null
+            : null);
+        }
+      } catch (error: unknown) {
         if (!isActive) return;
         setListError(getErrorMessage(error));
-        setProjects([]);
-      });
+        setProjects((previous) => previous ?? []);
+      } finally {
+        isRefreshing = false;
+      }
+    }
+
+    function refreshWhenVisible() {
+      if (document.visibilityState === 'visible') void refreshProjects();
+    }
+
+    void refreshProjects();
+    const interval = isOwner ? undefined : window.setInterval(refreshWhenVisible, ARCHITECT_REFRESH_MS);
+    if (!isOwner) document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       isActive = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, []);
+  }, [isOwner]);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -97,7 +122,20 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
   }
 
   if (selected) {
-    return <ArtemusProjectPanel project={selected} readOnly={!isOwner} onBack={() => setSelected(null)} />;
+    return (
+      <ArtemusProjectPanel
+        project={selected}
+        readOnly={!isOwner}
+        onBack={() => setSelected(null)}
+        onAccepted={(estado) => {
+          const actualizado = { ...selected, estado };
+          setSelected((actual) => actual?.proyecto_id === actualizado.proyecto_id ? actualizado : actual);
+          setProjects((actual) => actual?.map((project) =>
+            project.proyecto_id === actualizado.proyecto_id ? actualizado : project
+          ) ?? null);
+        }}
+      />
+    );
   }
 
   return (
@@ -165,7 +203,8 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
                 <span className="project-name">{project.nombre}</span>
                 <span className="project-meta">
                   {isOwner ? '' : `${project.propietario_nombre} · `}
-                  {formatDate(project.fecha_creacion)} · {project.estado}
+                  {formatDate(project.fecha_creacion)} · {project.estado === 'ACEPTADA_PENDIENTE_REVISION'
+                    ? 'Aceptada — Pendiente de revisión' : project.estado}
                 </span>
                 <ChevronRight size={16} aria-hidden="true" />
               </button>

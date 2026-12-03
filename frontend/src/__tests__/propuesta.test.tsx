@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   ArtemusApiError,
+  acceptVersionLayout,
   compareVersions,
   conflictosDe,
   editVersionLayout,
@@ -187,6 +188,39 @@ const comparacion: ComparacionVersiones = {
     { id: 'r-dorm-1', nombre: 'Dormitorio Principal', planta: 2, area_v1: 15.52, area_v2: null, delta_area: -15.52, desplazamiento_m: null },
   ],
 };
+
+describe('aceptación de propuesta US-07', () => {
+  it('envía la confirmación explícita y devuelve el nuevo estado del proyecto', async () => {
+    const aceptada = { ...version, estado: 'ACEPTADA' };
+    const estado = 'ACEPTADA_PENDIENTE_REVISION';
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({
+      ok: true, mensaje: 'Aceptada', propuesta: { ...propuestaRegistro, estado },
+      version: aceptada, versiones: [aceptada], estado_proyecto: estado,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const resultado = await acceptVersionLayout('p-1', 'v-2', true);
+
+    expect(resultado.estado_proyecto).toBe(estado);
+    expect(resultado.version.estado).toBe('ACEPTADA');
+    expect(fetchMock).toHaveBeenCalledWith('/api/proyectos/p-1/versiones/v-2/aceptar', {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmado: true }),
+    });
+  });
+
+  it('solo ofrece aceptar borradores en un historial editable', () => {
+    const props = {
+      versiones: [version, versionObsoleta], seleccionadaId: version.version_id, ocupado: false,
+      onAbrir: vi.fn(), onRestaurar: vi.fn(), onAceptar: vi.fn(),
+    };
+    const editable = renderToStaticMarkup(<HistorialVersiones {...props} readOnly={false} />);
+    const soloLectura = renderToStaticMarkup(<HistorialVersiones {...props} readOnly />);
+    expect(editable).toContain('aria-label="Aceptar propuesta v2.0"');
+    expect(editable).not.toContain('aria-label="Aceptar propuesta v1.0"');
+    expect(soloLectura).not.toContain('Aceptar propuesta');
+  });
+});
 
 describe('cliente de edición y versiones US-06', () => {
   it('regenera, edita, restaura y compara con los endpoints del contrato', async () => {

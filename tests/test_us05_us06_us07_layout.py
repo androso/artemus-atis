@@ -25,6 +25,7 @@ from src.controllers.layout_engine import (
     generar_geometria_2d,
     rectangulo_construible,
     validar_accesos,
+    validar_distribucion,
     validar_geometria,
 )
 from src.controllers import propuesta_controller
@@ -1203,7 +1204,135 @@ class TestUS06EdicionHTTP(_ServidorPropuestaHTTP):
         self.assertEqual(status, 400)
 
 
+class TestValidacionAceptacion(unittest.TestCase):
+    def test_detecta_solape_con_estacionamiento_en_geometria_guardada(self) -> None:
+        geometria = _geometria_casa(estacionamientos=1)
+        self.assertEqual(validar_distribucion(geometria, geometria["espacios"]), [])
+        bahia = geometria["estacionamientos_geom"][0]
+        recinto = next(e for e in geometria["espacios"] if not e["es_circulacion"] and e["planta"] == 1)
+        recinto.update(x=bahia["x"], y=bahia["y"])
+        conflictos = validar_distribucion(geometria, geometria["espacios"])
+        self.assertTrue(any(c["tipo"] == "SOLAPE" and c.get("otro_nombre") == "Estac. 1" for c in conflictos))
+
+
+class TestUS07AceptacionHTTP(_ServidorPropuestaHTTP):
+    def setUp(self) -> None:
+        super().setUp()
+        self._preparar_proyecto()
+        status, body = self._generar()
+        self.assertEqual(status, 201, body)
+        self.version = body["version"]
+        self.proyecto = f"/api/proyectos/{self.proyecto_id}"
+        self.ruta_version = f"{self.proyecto}/versiones/{self.version['version_id']}"
+
+    def test_el_proyecto_eliminado_desaparece_de_revision_y_sus_rutas_responden_404(self) -> None:
+        status, body, _ = self._request("POST", f"{self.ruta_version}/aceptar", {"confirmado": True}, self.duena)
+        self.assertEqual(status, 200, body)
+        _, otro, _ = self._request("POST", "/api/proyectos", {"nombre": "Casa activa"}, self.duena)
+        otro_id = otro["proyecto"]["proyecto_id"]
+        status, lista, _ = self._request("GET", "/api/proyectos", cookie=self.arquitecto)
+        self.assertEqual(status, 200)
+        estados = {p["proyecto_id"]: p["estado"] for p in lista["proyectos"]}
+        self.assertEqual(estados[self.proyecto_id], "ACEPTADA_PENDIENTE_REVISION")
+
+        status, body, _ = self._request("DELETE", self.proyecto, cookie=self.duena)
+        self.assertEqual((status, body), (200, {"ok": True, "eliminado": True}))
+
+        status, lista, _ = self._request("GET", "/api/proyectos", cookie=self.arquitecto)
+        self.assertEqual(status, 200)
+        self.assertEqual([p["proyecto_id"] for p in lista["proyectos"]], [otro_id])
+        for path in (self.proyecto, f"{self.proyecto}/terreno", self.ruta):
+            with self.subTest(path=path):
+                self.assertEqual(self._request("GET", path, cookie=self.arquitecto)[0], 404)
+        for tabla in ("propuestas", "versiones_layout", "terrenos", "espacios_requeridos", "preferencias_vivienda"):
+            with self.subTest(tabla=tabla):
+                self.assertEqual(self._contar(tabla), 0)
+        self.assertEqual(self._contar("proyectos"), 1)
+
+    def test_requiere_confirmacion_booleana_y_propietario(self) -> None:
+        for payload, cookie, esperado in (
+            ({}, self.duena, 400), ({"confirmado": False}, self.duena, 400),
+            ({"confirmado": "true"}, self.duena, 400), ({"confirmado": 1}, self.duena, 400),
+            ({"confirmado": True}, self.arquitecto, 403), ({"confirmado": True}, self.otro, 404),
+            ({"confirmado": True}, None, 401),
+        ):
+            with self.subTest(payload=payload, esperado=esperado):
+                status, _, _ = self._request("POST", f"{self.ruta_version}/aceptar", payload, cookie)
+                self.assertEqual(status, esperado)
+        _, body, _ = self._request("GET", self.ruta, cookie=self.duena)
+        self.assertEqual(body["version_activa"]["estado"], "BORRADOR")
+
+    def test_acepta_borrador_editado_y_congela_la_propuesta(self) -> None:
+        cambio, _ = _edicion_valida(self.version["geometria"])
+        status, body, _ = self._request("POST", f"{self.ruta_version}/editar", {"espacios": [cambio]}, self.duena)
+        self.assertEqual(status, 201, body)
+        borrador = body["version"]
+        ruta = f"{self.proyecto}/versiones/{borrador['version_id']}"
+        confirmacion = {"confirmado": True}
+        self.assertEqual(self._request("POST", f"{self.ruta_version}/aceptar", confirmacion, self.duena)[0], 422)
+        status, body, _ = self._request("POST", f"{ruta}/aceptar", confirmacion, self.duena)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["estado_proyecto"], "ACEPTADA_PENDIENTE_REVISION")
+        self.assertEqual(body["propuesta"]["estado"], body["estado_proyecto"])
+        self.assertEqual(body["version"]["estado"], "ACEPTADA")
+        self.assertEqual(body["version"]["geometria"], borrador["geometria"])
+        _, proyecto, _ = self._request("GET", self.proyecto, cookie=self.arquitecto)
+        self.assertEqual(proyecto["proyecto"]["estado"], body["estado_proyecto"])
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.arquitecto)
+        self.assertEqual(consulta["version_activa"], body["version"])
+        for path, payload in (
+            (f"{ruta}/aceptar", confirmacion), (f"{ruta}/editar", {"espacios": [cambio]}),
+            (f"{self.ruta_version}/editar", {"espacios": [cambio]}), (f"{ruta}/restaurar", None),
+            (self.ruta_generar, None), (f"{self.ruta}/regenerar", None),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self._request("POST", path, payload, self.duena)[0], 422)
+        self.assertEqual(self._contar("versiones_layout"), 2)
+
+    def test_rechaza_conflictos_y_revierte_si_falla_la_actualizacion_del_proyecto(self) -> None:
+        ruta = f"{self.ruta_version}/aceptar"
+        confirmacion = {"confirmado": True}
+        choque = {"tipo": "SOLAPE", "mensaje": "Dos recintos se solapan."}
+        with mock.patch.object(propuesta_controller, "validar_distribucion", return_value=[choque]):
+            status, body, _ = self._request("POST", ruta, confirmacion, self.duena)
+        self.assertEqual(status, 422, body)
+        self.assertEqual(body["detalles"]["conflictos"], [choque])
+
+        controller = self.server.context.propuesta_controller
+        usuario = UsuarioDAO(self.server.context.conexion_bd).obtener_por_correo("ana@example.com")
+        with mock.patch.object(controller._proyecto_dao, "actualizar_estado", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                controller.aceptar_propuesta(self.proyecto_id, self.version["version_id"], usuario, True)
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.duena)
+        self.assertEqual(consulta["version_activa"]["estado"], "BORRADOR")
+        self.assertEqual(consulta["propuesta"]["estado"], "BORRADOR")
+        _, proyecto, _ = self._request("GET", self.proyecto, cookie=self.duena)
+        self.assertEqual(proyecto["proyecto"]["estado"], "CON_PROPUESTA")
+        self.assertEqual(self._request("POST", ruta, confirmacion, self.duena)[0], 200)
+
+
 class TestDatosDemo(unittest.TestCase):
+    def test_reiniciar_con_seed_demo_no_recrea_proyecto_eliminado(self) -> None:
+        with tempfile.TemporaryDirectory() as directorio:
+            ruta = Path(directorio) / "artemus.sqlite3"
+            secreto = "us05-demo-test-secret-with-at-least-32-bytes"
+            ctx = crear_aplicacion(ruta, jwt_secret=secreto)
+            try:
+                poblar_datos_demo(ctx)
+                usuario = UsuarioDAO(ctx.conexion_bd).obtener_por_correo("propietario@artemus.app")
+                proyecto, = ctx.proyecto_controller.listar_proyectos(usuario)["proyectos"]
+                ctx.proyecto_controller.eliminar_proyecto(proyecto["proyecto_id"], usuario)
+            finally:
+                ctx.cerrar()
+
+            ctx = crear_aplicacion(ruta, jwt_secret=secreto)
+            try:
+                poblar_datos_demo(ctx)
+                arquitecto = UsuarioDAO(ctx.conexion_bd).obtener_por_correo("arquitecto@artemus.app")
+                self.assertEqual(ctx.proyecto_controller.listar_proyectos(arquitecto)["proyectos"], [])
+            finally:
+                ctx.cerrar()
+
     def test_proyecto_demo_con_v1_es_idempotente(self) -> None:
         ctx = crear_aplicacion(":memory:", jwt_secret="us05-demo-test-secret-with-at-least-32-bytes")
         self.addCleanup(ctx.cerrar)

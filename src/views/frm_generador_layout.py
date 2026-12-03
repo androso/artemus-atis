@@ -30,6 +30,11 @@ class FrmGeneradorLayout:
     def restaurar_version(self, usuario: dict[str, Any], proyecto_id: str, version_id: str) -> dict[str, Any]:
         return self._propuesta_controller.restaurar_version(proyecto_id, version_id, usuario)
 
+    def aceptar_version(
+        self, usuario: dict[str, Any], proyecto_id: str, version_id: str, confirmado: bool = False
+    ) -> dict[str, Any]:
+        return self._propuesta_controller.aceptar_propuesta(proyecto_id, version_id, usuario, confirmado)
+
     def comparar_versiones(
         self, usuario: dict[str, Any], proyecto_id: str, version_id_1: str, version_id_2: str
     ) -> dict[str, Any]:

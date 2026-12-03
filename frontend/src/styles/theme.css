@@ -242,7 +242,17 @@ button { color: inherit; }
 .propuesta-advertencias { align-items: flex-start; }
 .propuesta-advertencias ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
 .version-chip.version-obsoleta { border-color: var(--line); background: #f0f1eb; color: var(--muted); }
-.version-chip.version-aceptada { border-color: #b9d3e9; background: #eef5fb; color: #2f5f88; }
+.version-chip.version-aceptada { gap: 5px; border-color: #b9d3e9; background: #eef5fb; color: #2f5f88; }
+.aceptacion-dialogo {
+  width: min(30rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  border: 1px solid #b9d3e9;
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+}
+.aceptacion-dialogo::backdrop { background: rgb(15 23 42 / 55%); }
+.aceptacion-dialogo h3 { margin-top: 0; }
 .balance-negative { color: #a63d35; font-weight: 700; }
 
 /* US-06: manual editing, version history and comparator */

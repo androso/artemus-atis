@@ -898,8 +898,38 @@ def aplicar_edicion(
             "area_obtenida": _r2(ancho * alto),
         })
 
+    conflictos += validar_distribucion(geometria, espacios)
+    nueva = copy.deepcopy(geometria)
+    nueva["espacios"] = espacios
+    if conflictos:
+        return nueva, conflictos
+
+    puertas, ventanas = recalcular_aberturas(espacios)
+    conflictos = validar_accesos(espacios, puertas)
+    nueva["puertas"], nueva["ventanas"] = puertas, ventanas
+    nueva["balance_areas"] = calcular_balance_areas(espacios)
+    advertencias = [a for a in nueva.get("advertencias", []) if a != AVISO_SIN_AMPLIACION]
+    if nueva.get("ampliacion"):
+        terreno = geometria["terreno"]
+        construible = {
+            "origen_x": terreno["origen_x"], "origen_y": terreno["origen_y"],
+            "ancho": terreno["ancho_construible"], "fondo": terreno["fondo_construible"],
+        }
+        nueva["zona_ampliacion"] = _zona_ampliacion(
+            [e for e in espacios if int(e.get("planta", 1)) == 1],
+            [b for b in geometria.get("estacionamientos_geom") or [] if int(b.get("planta", 1)) == 1],
+            construible,
+        )
+        if nueva["zona_ampliacion"] is None:
+            advertencias.append(AVISO_SIN_AMPLIACION)
+    nueva["advertencias"] = advertencias
+    return nueva, conflictos
+
+
+def validar_distribucion(geometria: dict[str, Any], espacios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate room dimensions, buildable limits and collisions, including parking."""
     terreno = geometria["terreno"]
-    conflictos += validar_geometria(espacios, terreno["frente"], terreno["fondo"], terreno["retiro"])
+    conflictos = validar_geometria(espacios, terreno["frente"], terreno["fondo"], terreno["retiro"])
     # An irregular plot builds on a rectangle smaller than the setbacks allow.
     x0, y0 = float(terreno["origen_x"]), float(terreno["origen_y"])
     x1, y1 = x0 + float(terreno["ancho_construible"]), y0 + float(terreno["fondo_construible"])
@@ -927,27 +957,7 @@ def aplicar_edicion(
                     "mensaje": f"Colisión detectada entre '{nombre}' y '{bahia['etiqueta']}' en planta 1.",
                 })
 
-    nueva = copy.deepcopy(geometria)
-    nueva["espacios"] = espacios
-    if conflictos:
-        return nueva, conflictos
-
-    puertas, ventanas = recalcular_aberturas(espacios)
-    conflictos = validar_accesos(espacios, puertas)
-    nueva["puertas"], nueva["ventanas"] = puertas, ventanas
-    nueva["balance_areas"] = calcular_balance_areas(espacios)
-    advertencias = [a for a in nueva.get("advertencias", []) if a != AVISO_SIN_AMPLIACION]
-    if nueva.get("ampliacion"):
-        construible = {"origen_x": x0, "origen_y": y0, "ancho": x1 - x0, "fondo": y1 - y0}
-        nueva["zona_ampliacion"] = _zona_ampliacion(
-            [e for e in espacios if int(e.get("planta", 1)) == 1],
-            [b for b in bahias if int(b.get("planta", 1)) == 1],
-            construible,
-        )
-        if nueva["zona_ampliacion"] is None:
-            advertencias.append(AVISO_SIN_AMPLIACION)
-    nueva["advertencias"] = advertencias
-    return nueva, conflictos
+    return conflictos
 
 
 def _area_m2(valor: float | None) -> str:

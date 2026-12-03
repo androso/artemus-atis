@@ -716,6 +716,12 @@ function versionPath(proyectoId: string, versionId: string): string {
   return `${projectPath(proyectoId)}/versiones/${encodeURIComponent(versionId)}`;
 }
 
+export async function acceptVersionLayout(proyectoId: string, versionId: string, confirmado: boolean) {
+  const body = okBody(await requestJson('POST', `${versionPath(proyectoId, versionId)}/aceptar`, { confirmado }));
+  if (body.estado_proyecto !== 'ACEPTADA_PENDIENTE_REVISION') throw invalidResponse();
+  return { ...parseVersionResult(body), estado_proyecto: body.estado_proyecto };
+}
+
 /** A new alternative layout (the next variant) as a new major version: v2.0, v3.0, … */
 export async function regeneratePropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
   return parseVersionResult(await requestJson('POST', `${propuestaPath(proyectoId)}/regenerar`));

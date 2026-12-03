@@ -35,7 +35,7 @@ RUTA_PROPUESTA = re.compile(
 )
 RUTA_VERSION = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/versiones/(?P<version_id>[A-Za-z0-9-]{1,64})"
-    r"/(?P<accion>editar|restaurar)"
+    r"/(?P<accion>editar|restaurar|aceptar)"
 )
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
@@ -298,7 +298,14 @@ def create_server(
                     payload = self._read_json()
                     if payload is None:
                         return
-                    result = frm_generador.editar_layout(self._usuario_actual(), proyecto_id, version_id, payload)
+                    usuario = self._usuario_actual()
+                    if match_version["accion"] == "aceptar":
+                        result = frm_generador.aceptar_version(
+                            usuario, proyecto_id, version_id, confirmado=payload.get("confirmado") is True
+                        )
+                        self._send_json(HTTPStatus.OK, result)
+                        return
+                    result = frm_generador.editar_layout(usuario, proyecto_id, version_id, payload)
                 self._send_json(HTTPStatus.CREATED, result)
                 return
 
