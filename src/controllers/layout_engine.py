@@ -27,6 +27,7 @@ hall on the left/right, and the second bit swaps the servicio and privada rows.
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import unicodedata
@@ -63,6 +64,7 @@ EPSILON = 0.02
 ANCHO_MINIMO_HABITABLE = 0.9
 EXTERIOR = "EXTERIOR"
 NUMERO_VARIANTES = 4
+AVISO_SIN_AMPLIACION = "No queda espacio libre en planta baja para reservar una ampliación futura."
 _ORDENES_ZONAS = (("social", "servicio", "privada"), ("social", "privada", "servicio"))
 
 
@@ -844,6 +846,181 @@ def calcular_balance_areas(espacios: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# --- Manual edits and comparison (US-06) --------------------------------------------
+
+
+def _se_movio(antes: dict[str, Any], despues: dict[str, Any]) -> bool:
+    return int(antes.get("planta", 1)) != int(despues.get("planta", 1)) or any(
+        abs(float(antes[campo]) - float(despues[campo])) > EPSILON for campo in ("x", "y", "ancho", "alto")
+    )
+
+
+def aplicar_edicion(
+    geometria: dict[str, Any],
+    cambios: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Apply manual moves and resizes to a stored layout: (new geometry, conflicts).
+
+    Each change carries ``id``, ``x``, ``y``, ``ancho``, ``alto`` and ``planta`` of a
+    space of ``geometria``; spaces without a change keep their place. The hall,
+    corridors and stairs stay fixed (the stairs line up across floors), so moving
+    one is a CIRCULACION_FIJA conflict. The result is checked like a generated
+    layout: inside the setbacks and the buildable rectangle, no overlaps with other
+    rooms or with the parking bays, no room narrower than ANCHO_MINIMO_HABITABLE,
+    and every space reachable from the main door once the doors are recomputed.
+    When the conflicts list is empty, the geometry carries the new doors, windows,
+    expansion reserve and area balance.
+    """
+    por_id = {cambio["id"]: cambio for cambio in cambios}
+    conflictos: list[dict[str, Any]] = []
+    espacios: list[dict[str, Any]] = []
+    for base in geometria["espacios"]:
+        cambio = por_id.get(base["id"])
+        if cambio is None or not _se_movio(base, cambio):
+            espacios.append(dict(base))
+            continue
+        if base.get("es_circulacion"):
+            conflictos.append({
+                "tipo": "CIRCULACION_FIJA", "espacio_id": base["id"], "nombre": base["nombre"],
+                "mensaje": (
+                    f"'{base['nombre']}' es circulación y no se puede mover ni redimensionar: "
+                    "el vestíbulo, los pasillos y la escalera quedan fijos."
+                ),
+            })
+            espacios.append(dict(base))
+            continue
+        ancho, alto = _r2(float(cambio["ancho"])), _r2(float(cambio["alto"]))
+        espacios.append({
+            **base,
+            "x": _r2(float(cambio["x"])), "y": _r2(float(cambio["y"])),
+            "ancho": ancho, "alto": alto,
+            "planta": int(cambio.get("planta", base.get("planta", 1))),
+            "area_obtenida": _r2(ancho * alto),
+        })
+
+    terreno = geometria["terreno"]
+    conflictos += validar_geometria(espacios, terreno["frente"], terreno["fondo"], terreno["retiro"])
+    # An irregular plot builds on a rectangle smaller than the setbacks allow.
+    x0, y0 = float(terreno["origen_x"]), float(terreno["origen_y"])
+    x1, y1 = x0 + float(terreno["ancho_construible"]), y0 + float(terreno["fondo_construible"])
+    fuera = {c["espacio_id"] for c in conflictos if c["tipo"] == "FUERA_DE_LIMITES"}
+    bahias = geometria.get("estacionamientos_geom") or []
+    for espacio in espacios:
+        nombre = espacio["nombre"]
+        if espacio["id"] not in fuera and (
+            espacio["x"] < x0 - EPSILON or espacio["y"] < y0 - EPSILON
+            or espacio["x"] + espacio["ancho"] > x1 + EPSILON or espacio["y"] + espacio["alto"] > y1 + EPSILON
+        ):
+            conflictos.append({
+                "tipo": "FUERA_DE_LIMITES", "espacio_id": espacio["id"], "nombre": nombre,
+                "mensaje": f"'{nombre}' excede el área construible del terreno.",
+            })
+        for bahia in bahias:
+            if int(espacio.get("planta", 1)) != int(bahia.get("planta", 1)):
+                continue
+            traslape_x = min(espacio["x"] + espacio["ancho"], bahia["x"] + bahia["ancho"]) - max(espacio["x"], bahia["x"])
+            traslape_y = min(espacio["y"] + espacio["alto"], bahia["y"] + bahia["alto"]) - max(espacio["y"], bahia["y"])
+            if traslape_x > EPSILON and traslape_y > EPSILON:
+                conflictos.append({
+                    "tipo": "SOLAPE", "espacio_id": espacio["id"], "nombre": nombre,
+                    "otro_nombre": bahia["etiqueta"],
+                    "mensaje": f"Colisión detectada entre '{nombre}' y '{bahia['etiqueta']}' en planta 1.",
+                })
+
+    nueva = copy.deepcopy(geometria)
+    nueva["espacios"] = espacios
+    if conflictos:
+        return nueva, conflictos
+
+    puertas, ventanas = recalcular_aberturas(espacios)
+    conflictos = validar_accesos(espacios, puertas)
+    nueva["puertas"], nueva["ventanas"] = puertas, ventanas
+    nueva["balance_areas"] = calcular_balance_areas(espacios)
+    advertencias = [a for a in nueva.get("advertencias", []) if a != AVISO_SIN_AMPLIACION]
+    if nueva.get("ampliacion"):
+        construible = {"origen_x": x0, "origen_y": y0, "ancho": x1 - x0, "fondo": y1 - y0}
+        nueva["zona_ampliacion"] = _zona_ampliacion(
+            [e for e in espacios if int(e.get("planta", 1)) == 1],
+            [b for b in bahias if int(b.get("planta", 1)) == 1],
+            construible,
+        )
+        if nueva["zona_ampliacion"] is None:
+            advertencias.append(AVISO_SIN_AMPLIACION)
+    nueva["advertencias"] = advertencias
+    return nueva, conflictos
+
+
+def _area_m2(valor: float | None) -> str:
+    return "—" if valor is None else f"{valor:.2f} m²"
+
+
+def comparar_versiones_geometria(v1: dict[str, Any], v2: dict[str, Any]) -> dict[str, Any]:
+    """Room-by-room differences between two stored versions, ``v1`` → ``v2``.
+
+    Rooms are matched by ``id`` (stable across versions of one project). Each change
+    has nombre, planta, area_v1, area_v2 (None when the room is missing from that
+    version), delta_area and desplazamiento_m (distance between the room centers).
+    """
+    def recintos(version: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {e["id"]: e for e in version["geometria"]["espacios"] if not e.get("es_circulacion")}
+
+    def centro(espacio: dict[str, Any]) -> tuple[float, float]:
+        return espacio["x"] + espacio["ancho"] / 2, espacio["y"] + espacio["alto"] / 2
+
+    antes, despues = recintos(v1), recintos(v2)
+    orden = list(antes) + [i for i in despues if i not in antes]
+    cambios = []
+    for espacio_id in orden:
+        a, b = antes.get(espacio_id), despues.get(espacio_id)
+        area_v1 = _r2(a["ancho"] * a["alto"]) if a else None
+        area_v2 = _r2(b["ancho"] * b["alto"]) if b else None
+        desplazamiento = None
+        if a and b:
+            (ax, ay), (bx, by) = centro(a), centro(b)
+            desplazamiento = _r2(math.hypot(bx - ax, by - ay))
+        referencia = b or a
+        cambios.append({
+            "id": espacio_id,
+            "nombre": referencia["nombre"],
+            "planta": int(referencia.get("planta", 1)),
+            "planta_v1": int(a.get("planta", 1)) if a else None,
+            "area_v1": area_v1,
+            "area_v2": area_v2,
+            "delta_area": _r2((area_v2 or 0.0) - (area_v1 or 0.0)),
+            "desplazamiento_m": desplazamiento,
+        })
+
+    total_v1 = _r2(sum(c["area_v1"] or 0.0 for c in cambios))
+    total_v2 = _r2(sum(c["area_v2"] or 0.0 for c in cambios))
+    diferencia = _r2(total_v2 - total_v1)
+    modificados = [
+        c for c in cambios
+        if c["area_v1"] is None or c["area_v2"] is None or abs(c["delta_area"]) > EPSILON
+        or (c["desplazamiento_m"] or 0.0) > EPSILON or c["planta_v1"] != c["planta"]
+    ]
+    codigo_1, codigo_2 = v1.get("codigo_version", "V1"), v2.get("codigo_version", "V2")
+    if modificados:
+        detalle = "; ".join(
+            f"{c['nombre']} {_area_m2(c['area_v1'])} → {_area_m2(c['area_v2'])}"
+            + (f", se movió {c['desplazamiento_m']:.2f} m" if (c["desplazamiento_m"] or 0.0) > EPSILON else "")
+            for c in modificados
+        )
+        resumen = (
+            f"{codigo_2} frente a {codigo_1}: {len(modificados)} de {len(cambios)} recintos cambian "
+            f"({detalle}). Área de recintos {total_v1:.2f} → {total_v2:.2f} m² ({diferencia:+.2f} m²)."
+        )
+    else:
+        resumen = f"{codigo_2} y {codigo_1} tienen los mismos recintos con las mismas medidas y posiciones."
+    return {
+        "version_1": {"version_id": v1.get("version_id"), "codigo_version": codigo_1, "area_obtenida": total_v1},
+        "version_2": {"version_id": v2.get("version_id"), "codigo_version": codigo_2, "area_obtenida": total_v2},
+        "diferencia_area_total": diferencia,
+        "cambios": cambios,
+        "recintos_modificados": len(modificados),
+        "resumen": resumen,
+    }
+
+
 # --- Entry point --------------------------------------------------------------------
 
 
@@ -949,7 +1126,7 @@ def generar_geometria_2d(
     if ampliacion:
         zona_ampliacion = _zona_ampliacion([e for e in elementos if e["planta"] == 1], bahias, construible)
         if zona_ampliacion is None:
-            advertencias.append("No queda espacio libre en planta baja para reservar una ampliación futura.")
+            advertencias.append(AVISO_SIN_AMPLIACION)
 
     puertas, ventanas = recalcular_aberturas(elementos)
     sin_acceso = validar_accesos(elementos, puertas)
