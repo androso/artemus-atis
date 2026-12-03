@@ -58,6 +58,12 @@ La API guarda el JWT en una cookie `HttpOnly` con `SameSite`. La sesión se cier
 
 Para servir la API por HTTPS, configura `ARTEMUS_COOKIE_SECURE=1` y un secreto persistente de al menos 32 bytes en `ARTEMUS_JWT_SECRET`. Sirve la interfaz y la API en el mismo origen. La API puede restaurar sesiones activas tras reiniciarse si conserva la base de datos y el secreto.
 
+### Planos libres de SpacePlanner (US-11)
+
+Inicia sesión y abre **Planos libres** para crear, importar u organizar planos. Puedes importar los JSON exportados desde la rama demo. El servidor guarda los planos en `spaceplanner.db`. Puedes elegir otro archivo con `--plans-db` y desactivar los ejemplos con `--no-seed`.
+
+Quien crea el plano puede compartirlo con otra cuenta por su correo de Artemus y elegir lectura o edición. Puede cambiar el permiso o revocarlo desde el mismo menú. Los planos usan la API autenticada `/api/plans`. Si alguien guardó una revisión más reciente, vuelve a abrir el plano antes de continuar la edición.
+
 ### API de proyectos y terreno (US-02)
 
 Todas las rutas requieren una sesión activa. El propietario solo ve y modifica sus proyectos. El arquitecto puede leer todos los proyectos, pero no modificarlos.

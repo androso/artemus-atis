@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LogOut, Ruler } from 'lucide-react';
 import AuthModal from './components/AuthModal';
+import PlanEditor from './components/PlanEditor';
+import PlanosDashboard from './components/PlanosDashboard';
 import ProjectsPanel from './components/ProjectsPanel';
 import Dashboard from './components/Dashboard';
 import { ArtemusApiError, getCurrentSession, logoutArtemus } from './api/artemusClient';
+import type { PlanRecord } from './api/plansClient';
 import type { AuthSession } from './types/artemus';
 
 type AppState =
@@ -11,8 +14,29 @@ type AppState =
   | { kind: 'anonymous' }
   | { kind: 'authenticated'; session: AuthSession };
 
-function setRoleLocation(path: AuthSession['redireccion'] | '/') {
-  window.history.replaceState(null, '', path);
+type WorkspaceTab = 'plans' | 'projects';
+type ActivePlanRoute =
+  | { kind: 'closed' }
+  | { kind: 'open'; planId: string };
+
+function readPlanRoute(): ActivePlanRoute {
+  const planId = new URLSearchParams(window.location.search).get('plan');
+  return planId ? { kind: 'open', planId } : { kind: 'closed' };
+}
+
+function setRoleLocation(path: AuthSession['redireccion'] | '/', preservePlan = true) {
+  const planId = preservePlan ? new URLSearchParams(window.location.search).get('plan') : null;
+  const query = planId ? `?plan=${encodeURIComponent(planId)}` : '';
+  window.history.replaceState(null, '', `${path}${query}`);
+}
+
+function updatePlanLocation(planId: string | null, method: 'push' | 'replace') {
+  const url = new URL(window.location.href);
+  if (planId) url.searchParams.set('plan', planId);
+  else url.searchParams.delete('plan');
+  const path = `${url.pathname}${url.search}${url.hash}`;
+  if (method === 'push') window.history.pushState(null, '', path);
+  else window.history.replaceState(null, '', path);
 }
 
 function getMessage(error: unknown): string {
@@ -26,6 +50,14 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>({ kind: 'loading' });
   const [notice, setNotice] = useState<string | null>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(() => (
+    new URLSearchParams(window.location.search).has('plan') ? 'plans' : 'projects'
+  ));
+  const [activePlanRoute, setActivePlanRoute] = useState<ActivePlanRoute>(readPlanRoute);
+  const [plansRefreshToken, setPlansRefreshToken] = useState(0);
+  const activePlanRef = useRef(activePlanRoute);
+  activePlanRef.current = activePlanRoute;
+  const beforePlanNavigate = useRef<(() => Promise<boolean>) | null>(null);
 
   useEffect(() => {
     let isActive = true;
@@ -50,10 +82,55 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let navigationPending = false;
+    async function handlePopState() {
+      const current = activePlanRef.current;
+      const destination = readPlanRoute();
+      if (current.kind === 'open' && (destination.kind !== 'open' || destination.planId !== current.planId)) {
+        if (navigationPending) return;
+        navigationPending = true;
+        try {
+          if (beforePlanNavigate.current && !(await beforePlanNavigate.current())) {
+            // Keep the editor mounted and restore the plan URL if leaving was cancelled.
+            updatePlanLocation(current.planId, 'push');
+            return;
+          }
+        } finally {
+          navigationPending = false;
+        }
+      }
+      const next = readPlanRoute();
+      setActivePlanRoute(next);
+      if (next.kind === 'closed') {
+        setWorkspaceTab('plans');
+        setPlansRefreshToken((current) => current + 1);
+      }
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   function handleAuthenticated(session: AuthSession) {
     setRoleLocation(session.redireccion);
     setNotice(null);
+    if (!new URLSearchParams(window.location.search).has('plan')) {
+      setWorkspaceTab('projects');
+    }
     setAppState({ kind: 'authenticated', session });
+  }
+
+  function handleOpenPlan(plan: PlanRecord) {
+    setWorkspaceTab('plans');
+    setActivePlanRoute({ kind: 'open', planId: plan.id });
+    updatePlanLocation(plan.id, 'push');
+  }
+
+  function handleClosePlan() {
+    setActivePlanRoute({ kind: 'closed' });
+    setWorkspaceTab('plans');
+    setPlansRefreshToken((current) => current + 1);
+    updatePlanLocation(null, 'replace');
   }
 
   async function handleSignOut() {
@@ -61,13 +138,27 @@ export default function App() {
     setNotice(null);
     try {
       await logoutArtemus();
-      setRoleLocation('/');
+      setRoleLocation('/', false);
+      setActivePlanRoute({ kind: 'closed' });
       setAppState({ kind: 'anonymous' });
     } catch (error: unknown) {
       setNotice(getMessage(error));
     } finally {
       setIsSigningOut(false);
     }
+  }
+
+  if (appState.kind === 'authenticated' && activePlanRoute.kind !== 'closed') {
+    const accountId = appState.session.usuario.usuario_id;
+    return (
+      <PlanEditor
+        key={activePlanRoute.planId}
+        planId={activePlanRoute.planId}
+        accountId={accountId}
+        beforeNavigateRef={beforePlanNavigate}
+        onClose={handleClosePlan}
+      />
+    );
   }
 
   return (
@@ -97,8 +188,37 @@ export default function App() {
       {appState.kind === 'authenticated' ? (
         <main className="workspace-layout">
           {notice && <p className="notice" role="alert">{notice}</p>}
-          {appState.session.usuario.rol === 'PROPIETARIO' && <Dashboard key={appState.session.usuario.usuario_id} />}
-          <ProjectsPanel key={appState.session.usuario.usuario_id} session={appState.session} />
+          <nav className="workspace-sections" role="tablist" aria-label="Espacios de trabajo">
+            <button
+              className={workspaceTab === 'plans' ? 'workspace-section-tab active' : 'workspace-section-tab'}
+              type="button"
+              role="tab"
+              id="tab-planos-libres"
+              aria-selected={workspaceTab === 'plans'}
+              aria-controls="panel-planos-libres"
+              onClick={() => setWorkspaceTab('plans')}
+            >
+              Planos libres
+            </button>
+            <button
+              className={workspaceTab === 'projects' ? 'workspace-section-tab active' : 'workspace-section-tab'}
+              type="button"
+              role="tab"
+              id="tab-proyectos-artemus"
+              aria-selected={workspaceTab === 'projects'}
+              aria-controls="panel-proyectos-artemus"
+              onClick={() => setWorkspaceTab('projects')}
+            >
+              Proyectos Artemus
+            </button>
+          </nav>
+          <section id="panel-planos-libres" role="tabpanel" aria-labelledby="tab-planos-libres" hidden={workspaceTab !== 'plans'}>
+            <PlanosDashboard refreshToken={plansRefreshToken} onOpenPlan={handleOpenPlan} />
+          </section>
+          <section id="panel-proyectos-artemus" role="tabpanel" aria-labelledby="tab-proyectos-artemus" hidden={workspaceTab !== 'projects'}>
+            {appState.session.usuario.rol === 'PROPIETARIO' && <Dashboard key={appState.session.usuario.usuario_id} />}
+            <ProjectsPanel key={appState.session.usuario.usuario_id} session={appState.session} />
+          </section>
         </main>
       ) : (
         <main className="main-layout">

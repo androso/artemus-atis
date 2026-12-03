@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from backend.db import PlanDatabase
+
 from src.controllers.auth_controller import AuthController
 from src.controllers.espacio_controller import EspacioController
 from src.controllers.exceptions import ErrorValidacion
+from src.controllers.planos_controller import PlanosController
 from src.controllers.preferencias_controller import PreferenciasController
 from src.controllers.revision_controller import RevisionController
 from src.controllers.propuesta_controller import PropuestaController
@@ -39,19 +42,27 @@ class ArtemusAppContext:
     frm_terreno: FrmTerreno
     propuesta_controller: PropuestaController
     frm_generador_layout: FrmGeneradorLayout
+    plan_db: PlanDatabase
+    planos: PlanosController
 
     def cerrar(self) -> None:
-        self.conexion_bd.cerrar()
+        try:
+            self.plan_db.close()
+        finally:
+            self.conexion_bd.cerrar()
 
 
 def crear_aplicacion(
     db_path: str = "artemus.db",
     jwt_secret: str | bytes | None = None,
     reloj: Callable[[], float] | None = None,
+    plans_db_path: str = ":memory:",
+    seed_plans: bool = True,
 ) -> ArtemusAppContext:
     conexion_bd = ConexionBD(db_path)
     try:
         auth_controller = AuthController(conexion_bd, jwt_secret=jwt_secret, reloj=reloj)
+        plan_db = PlanDatabase(plans_db_path)
     except Exception:
         conexion_bd.cerrar()
         raise
@@ -74,6 +85,8 @@ def crear_aplicacion(
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
         propuesta_controller=propuesta_controller,
         frm_generador_layout=FrmGeneradorLayout(propuesta_controller, ExportacionController(conexion_bd), RevisionController(conexion_bd)),
+        plan_db=plan_db,
+        planos=PlanosController(plan_db, conexion_bd, seed=seed_plans),
     )
 
 

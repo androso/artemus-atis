@@ -193,7 +193,7 @@ function invalidResponse(): ArtemusApiError {
   return new ArtemusApiError('La respuesta del servidor no es válida.', 502);
 }
 
-async function requestJson(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, input?: unknown): Promise<unknown> {
+export async function requestJson(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, input?: unknown): Promise<unknown> {
   const init: RequestInit = { method, credentials: 'include' };
   if (input !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };

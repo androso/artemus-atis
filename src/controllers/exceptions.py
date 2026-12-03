@@ -34,6 +34,10 @@ class ErrorNegocio(Exception):
         self.detalles = dict(detalles) if detalles is not None else None
 
 
+class ErrorConflictoPlan(Exception):
+    """A newer saved revision exists for the plan."""
+
+
 class ErrorAutenticacion(Exception):
     """Credentials or an existing session are invalid."""
 
