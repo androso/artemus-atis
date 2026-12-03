@@ -128,7 +128,27 @@ En la pestaña Propuesta 2D:
 
 La aceptación marca la versión como `ACEPTADA` y el proyecto y la propuesta como `ACEPTADA_PENDIENTE_REVISION` en la misma transacción. Los borradores restantes pasan a `OBSOLETA`. La versión aceptada sigue activa y es inmutable; el propietario puede restaurar una copia, editar otros borradores o generar alternativas sin alterar el estado de revisión. No se permite una segunda aceptación mientras exista una versión aceptada. Los requisitos (terreno, espacios y preferencias) quedan bloqueados durante la revisión. Cada nueva geometría incluye una firma de los requisitos que la generaron; si cambian o una versión anterior no tiene firma, se exige regenerar antes de aceptar.
 
-El propietario confirma desde el plano o su historial. La pestaña **Revisión** enlaza al plano aceptado y el arquitecto puede abrirlo desde su lista de proyectos. La exportación disponible sigue siendo el JSON de SpacePlanner 2D. PDF/DXF y los dictámenes de revisión corresponden a US-08 y US-09.
+El propietario confirma desde el plano o su historial. La pestaña **Revisión** enlaza al plano aceptado y el arquitecto puede abrirlo desde su lista de proyectos.
+
+### Exportación técnica de la propuesta aceptada
+
+| Método y ruta | Archivo |
+|---|---|
+| `GET /api/proyectos/<id>/exportar/pdf?version_id=<vid>` | PDF 1.4 con ficha, balance y un plano acotado por planta. |
+| `GET /api/proyectos/<id>/exportar/dxf?version_id=<vid>` | DXF ASCII 2000 con capas editables y metros a escala 1:1. |
+
+Las rutas exigen una sesión del propietario del proyecto o de un arquitecto con acceso según las reglas del proyecto. Sin `version_id` se usa la versión aceptada. Los borradores no se pueden exportar. Las descargas usan `[Proyecto]_[Version]_[Fecha]` y se guardan en `exports/<proyecto_id>/<version_id>/`, con fecha de El Salvador. La exportación conserva la geometría y el estado **Aceptada — Pendiente de revisión**, incluyendo los límites construibles, los estacionamientos y la reserva para ampliación cuando existan.
+
+#### Prueba manual
+
+1. Desde la raíz, ejecuta `python -m src.views.web_server --port 8000 --db artemus.db`. En otra terminal ejecuta `npm --prefix frontend run dev` y abre la dirección de Vite.
+2. Inicia sesión como propietario, crea un proyecto y registra el terreno, los espacios y las preferencias. Para probar varios niveles, selecciona dos plantas y asigna recintos a ambas antes de generar.
+3. Abre **Propuesta 2D** y genera el borrador. Junto a **Exportar a SpacePlanner 2D**, comprueba que los botones PDF y DXF estén deshabilitados. Selecciona **Aceptar propuesta** y confirma.
+4. Descarga **Exportar PDF** y **Exportar DXF (CAD 1:1)**. Comprueba los nombres, por ejemplo `Casa_San_Miguel_v1_20261203.pdf` y `Casa_San_Miguel_v1_20261203.dxf`, con la fecha del día y la versión elegida.
+5. Abre el PDF en Acrobat Reader. Comprueba la carátula, el resumen y la escala gráfica. Verifica que haya un plano por planta. Abre el DXF en AutoCAD o LibreCAD. Comprueba las capas y mide en metros un borde cuya longitud conozcas. En un proyecto de varias plantas, verifica que cada nivel esté rotulado y desplazado horizontalmente.
+6. Recarga el proyecto y comprueba que sigue **Aceptada — Pendiente de revisión**. Inicia sesión como arquitecto, abre el proyecto y repite las descargas desde la propuesta aceptada.
+
+El editor SpacePlanner todavía no está integrado en esta rama. La acción **Exportar a SpacePlanner 2D** sigue descargando el JSON. El historial de exportaciones queda pendiente por decisión del responsable de la implementación.
 
 ### Agregar tablas a la base de datos
 

@@ -30,6 +30,7 @@ RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
+RUTA_EXPORTACION = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/exportar/(?P<formato>pdf|dxf)")
 RUTA_PROPUESTA = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?:/(?P<accion>generar|regenerar|comparar))?"
 )
@@ -251,6 +252,28 @@ def create_server(
             """Routes under /api/proyectos (US-02 to US-06). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
             frm_generador = self._server.context.frm_generador_layout
+
+            exportacion = RUTA_EXPORTACION.fullmatch(path)
+            if exportacion is not None and method == "GET":
+                usuario = self._usuario_actual()
+                consulta = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                versiones = consulta.get("version_id", [])
+                if versiones and (len(versiones) != 1 or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", versiones[0])):
+                    raise ErrorValidacion("Identificador de versión inválido.")
+                resultado = frm_generador.exportar_archivo(
+                    exportacion["proyecto_id"], exportacion["formato"],
+                    versiones[0] if versiones else None, usuario=usuario,
+                )
+                contenido = resultado["contenido"]
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", resultado["mime_type"])
+                self.send_header("Content-Disposition", f'attachment; filename="{resultado["nombre_archivo"]}"')
+                self.send_header("Content-Length", str(len(contenido)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(contenido)
+                return
 
             match_propuesta = RUTA_PROPUESTA.fullmatch(path)
             if match_propuesta is not None:

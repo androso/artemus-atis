@@ -690,6 +690,30 @@ export async function getPropuesta(proyectoId: string): Promise<PropuestaRespons
   };
 }
 
+export async function downloadArtemusExport(proyectoId: string, format: 'pdf' | 'dxf', versionId?: string): Promise<void> {
+  const query = versionId === undefined ? '' : `?${new URLSearchParams({ version_id: versionId })}`;
+  const response = await fetch(`${projectPath(proyectoId)}/exportar/${format}${query}`, { credentials: 'include' });
+  if (!response.ok) throw responseError(await readJson(response), response.status);
+
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const filename = /^attachment;\s*filename="([A-Za-z0-9_.-]+)"$/i.exec(disposition)?.[1];
+  const expectedType = format === 'pdf' ? 'application/pdf' : 'application/dxf';
+  if (!filename?.endsWith(`.${format}`) || response.headers.get('Content-Type') !== expectedType) {
+    throw invalidResponse();
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 /**
  * Generate the next version from the stored project data. Missing prerequisites
  * fail with HTTP 400 (`detalles.pendientes`); overoccupation with HTTP 422.

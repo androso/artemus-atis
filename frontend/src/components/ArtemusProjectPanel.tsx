@@ -9,6 +9,7 @@ import TerrenoForm from './TerrenoForm';
 interface ArtemusProjectPanelProps {
   project: ArtemusProject;
   readOnly: boolean;
+  canExport: boolean;
   onBack: () => void;
   onAccepted: (estado: string) => void;
 }
@@ -25,7 +26,7 @@ const STAGES = [
 
 type Stage = (typeof STAGES)[number]['id'];
 
-export default function ArtemusProjectPanel({ project, readOnly, onBack, onAccepted }: ArtemusProjectPanelProps) {
+export default function ArtemusProjectPanel({ project, readOnly, canExport, onBack, onAccepted }: ArtemusProjectPanelProps) {
   const pendienteRevision = project.estado === 'ACEPTADA_PENDIENTE_REVISION';
   const [activeStage, setActiveStage] = useState<Stage>(readOnly && pendienteRevision ? 'revision' : 'terreno');
 
@@ -64,7 +65,7 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack, onAccep
       {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
       {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
       {activeStage === 'propuesta' && (
-        <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} onAccepted={onAccepted} />
+        <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} canExport={canExport} onAccepted={onAccepted} />
       )}
       {activeStage === 'revision' && pendienteRevision && (
         <section aria-labelledby="revision-titulo">

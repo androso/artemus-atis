@@ -5,13 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 from src.controllers.propuesta_controller import PropuestaController
+from src.controllers.exportacion_controller import ExportacionController
 
 
 class FrmGeneradorLayout:
     """Maps HTTP requests and the signed-in user to proposal operations."""
 
-    def __init__(self, propuesta_controller: PropuestaController) -> None:
+    def __init__(self, propuesta_controller: PropuestaController, exportacion_controller: ExportacionController) -> None:
         self._propuesta_controller = propuesta_controller
+        self._exportacion_controller = exportacion_controller
+
+    def exportar_archivo(
+        self, proyecto_id: str, formato: str, version_id: str | None = None, *, usuario: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._exportacion_controller.exportar(proyecto_id, formato, version_id, usuario=usuario)
 
     def listar_versiones(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
         return self._propuesta_controller.listar_versiones(proyecto_id, usuario)
