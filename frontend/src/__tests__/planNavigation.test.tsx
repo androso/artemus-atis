@@ -105,3 +105,13 @@ describe('US-11 navegación segura de planos compartidos', () => {
     expect(container.querySelector<HTMLSelectElement>('#plan-units-select')?.value).toBe('mm');
   });
 });
+
+describe('CAD editor permissions and durable operations', () => {
+  it('does not expose editing tools or activate shortcuts for readers', async () => {
+    vi.mocked(getPlan).mockResolvedValue({ ...plan, access: 'read' });
+    await mount();
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w' })));
+    expect(container.querySelector('[aria-label="Herramientas de diseño"]')).toBeNull();
+    expect(savePlan).not.toHaveBeenCalled();
+  });
+});
