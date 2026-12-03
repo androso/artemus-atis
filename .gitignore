@@ -4,3 +4,4 @@ __pycache__/
 /artemus.db-shm
 /artemus.db-wal
 /.coverage
+/exports/

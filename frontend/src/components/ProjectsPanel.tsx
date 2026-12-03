@@ -126,6 +126,9 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
       <ArtemusProjectPanel
         project={selected}
         readOnly={!isOwner}
+        canExport={isOwner
+          ? selected.usuario_id === session.usuario.usuario_id
+          : session.usuario.rol === 'ARQUITECTO'}
         onBack={() => setSelected(null)}
         onAccepted={(estado) => {
           const actualizado = { ...selected, estado };

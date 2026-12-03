@@ -5,13 +5,14 @@ import {
   acceptVersionLayout,
   compareVersions,
   conflictosDe,
+  downloadArtemusExport,
   editVersionLayout,
   generatePropuesta,
   getPropuesta,
   regeneratePropuesta,
   restoreVersionLayout,
 } from '../api/artemusClient';
-import { PropuestaBalance, PropuestaPendientes } from '../components/PropuestaPanel';
+import { BotonesExportacion, PropuestaBalance, PropuestaPendientes } from '../components/PropuestaPanel';
 import { BarraEdicion, HistorialVersiones, TablaComparacion } from '../components/PropuestaVersiones';
 import type { ComparacionVersiones, ConflictoEspacial, VersionLayout } from '../types/artemus';
 import { formatArea } from '../espacios/validation';
@@ -23,7 +24,7 @@ import {
   formatDiferencia,
   plantasDe,
 } from '../propuesta/layout';
-import { geometria, propuestaRegistro, version, versionObsoleta } from './propuestaFixture';
+import { geometria, propuestaRegistro, proyecto, version, versionObsoleta } from './propuestaFixture';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -31,6 +32,58 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('exportación técnica', () => {
+  it.each([
+    ['BORRADOR', true, false, true],
+    ['OBSOLETA', true, false, true],
+    ['ACEPTADA', false, false, true],
+    ['ACEPTADA', true, true, true],
+    ['ACEPTADA', true, false, false],
+  ] as const)('aplica el estado y los permisos (%s, %s, %s)', (estado, canExport, ocupado, bloqueado) => {
+    const markup = renderToStaticMarkup(<BotonesExportacion project={proyecto}
+      version={{ ...version, estado }} canExport={canExport} ocupado={ocupado} editando={false} />);
+    expect(markup).not.toContain('Exportación técnica');
+    expect(markup).toMatch(/Exportar a SpacePlanner 2D.*Exportar PDF.*Exportar DXF \(CAD 1:1\)/);
+    expect(markup.match(/<button[^>]*>/g)).toHaveLength(3);
+    expect(markup.match(/<button[^>]*disabled/g) ?? []).toHaveLength(bloqueado ? 2 : 0);
+  });
+
+  it.each(['pdf', 'dxf'] as const)('descarga el binario %s con el nombre del servidor', async (format) => {
+    vi.useFakeTimers();
+    const filename = `Casa_Ana_v2.1_20261203.${format}`;
+    const fetchMock = vi.fn().mockResolvedValue(new Response(Uint8Array.of(1, 2, 3), {
+      headers: { 'Content-Type': `application/${format}`, 'Content-Disposition': `attachment; filename="${filename}"` },
+    }));
+    const link = { href: '', download: '', click: vi.fn(), remove: vi.fn() };
+    const createObjectURL = vi.fn().mockReturnValue('blob:exportacion');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('document', { body: { append: vi.fn() }, createElement: vi.fn().mockReturnValue(link) });
+    vi.stubGlobal('window', { setTimeout });
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+
+    await downloadArtemusExport('p-1', format, 'v-2');
+    expect(fetchMock).toHaveBeenCalledWith(`/api/proyectos/p-1/exportar/${format}?version_id=v-2`, { credentials: 'include' });
+    expect(createObjectURL.mock.calls[0][0].size).toBe(3);
+    expect(link).toMatchObject({ href: 'blob:exportacion', download: filename });
+    expect(link.click).toHaveBeenCalledOnce();
+    expect(link.remove).toHaveBeenCalledOnce();
+    vi.runAllTimers();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:exportacion');
+  });
+
+  it('propaga errores del servidor y rechaza una respuesta exitosa que no sea un adjunto', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'Solo propuestas aceptadas.' }, 422))
+      .mockResolvedValueOnce(jsonResponse({ ok: true })));
+    await expect(downloadArtemusExport('p-1', 'pdf')).rejects.toMatchObject({
+      message: 'Solo propuestas aceptadas.', status: 422,
+    });
+    await expect(downloadArtemusExport('p-1', 'pdf')).rejects.toBeInstanceOf(ArtemusApiError);
+  });
 });
 
 describe('cliente de propuesta US-05', () => {

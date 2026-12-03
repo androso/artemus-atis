@@ -4,6 +4,7 @@ import {
   acceptVersionLayout,
   ArtemusApiError,
   conflictosDe,
+  downloadArtemusExport,
   editVersionLayout,
   generatePropuesta,
   getPropuesta,
@@ -30,6 +31,7 @@ import { BarraEdicion, ComparadorVersiones, HistorialVersiones } from './Propues
 interface PropuestaPanelProps {
   project: ArtemusProject;
   readOnly: boolean;
+  canExport?: boolean;
   onAccepted?: (estado: string) => void;
 }
 
@@ -184,7 +186,57 @@ function descargarPlanSpacePlanner(project: ArtemusProject, version: VersionLayo
   URL.revokeObjectURL(url);
 }
 
-export default function PropuestaPanel({ project, readOnly, onAccepted }: PropuestaPanelProps) {
+export function BotonesExportacion({ project, version, canExport, ocupado, editando }: {
+  project: ArtemusProject;
+  version: VersionLayout;
+  canExport: boolean;
+  ocupado: boolean;
+  editando: boolean;
+}) {
+  const [exportando, setExportando] = useState<'pdf' | 'dxf' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const bloqueado = !canExport || version.estado !== 'ACEPTADA' || ocupado || exportando !== null;
+
+  async function exportar(formato: 'pdf' | 'dxf') {
+    if (bloqueado) return;
+    setError(null);
+    setExportando(formato);
+    try {
+      await downloadArtemusExport(project.proyecto_id, formato, version.version_id);
+    } catch (error: unknown) {
+      setError(error instanceof ArtemusApiError ? error.message : 'No se pudo descargar el archivo. Inténtalo de nuevo.');
+    } finally {
+      setExportando(null);
+    }
+  }
+
+  return (
+    <div role="group" aria-label="Exportar propuesta" aria-busy={exportando !== null}>
+      <div className="propuesta-toolbar">
+        <button
+          className="button button-quiet"
+          type="button"
+          disabled={editando}
+          onClick={() => descargarPlanSpacePlanner(project, version)}
+          title="Convierte la versión al formato de plano de SpacePlanner 2D"
+        >
+          <Download size={14} aria-hidden="true" /> Exportar a SpacePlanner 2D
+        </button>
+        {(['pdf', 'dxf'] as const).map((formato) => (
+          <button key={formato} className="button button-quiet" type="button" disabled={bloqueado}
+            onClick={() => void exportar(formato)}>
+            <Download size={14} aria-hidden="true" />
+            {formato === 'pdf' ? 'Exportar PDF' : 'Exportar DXF (CAD 1:1)'}
+          </button>
+        ))}
+      </div>
+      {exportando && <p className="notice" role="status">Preparando {exportando.toUpperCase()}…</p>}
+      {error && <p className="auth-error preferencias-server-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+export default function PropuestaPanel({ project, readOnly, canExport = false, onAccepted }: PropuestaPanelProps) {
   const projectId = project.proyecto_id;
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [consulta, setConsulta] = useState<PropuestaResponse | null>(null);
@@ -459,15 +511,8 @@ export default function PropuestaPanel({ project, readOnly, onAccepted }: Propue
                 <PencilRuler size={14} aria-hidden="true" /> Editar distribución
               </button>
             )}
-            <button
-              className="button button-quiet"
-              type="button"
-              disabled={edicion !== null}
-              onClick={() => descargarPlanSpacePlanner(project, version)}
-              title="Convierte la versión al formato de plano de SpacePlanner 2D"
-            >
-              <Download size={14} aria-hidden="true" /> Exportar a SpacePlanner 2D
-            </button>
+            <BotonesExportacion project={project} version={version} canExport={canExport}
+              ocupado={ocupado} editando={edicion !== null} />
             {plantas.length > 1 && (
               <div className="planta-tabs" role="group" aria-label="Planta">
                 {plantas.map((numero) => (
