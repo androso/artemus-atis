@@ -215,6 +215,28 @@ button { color: inherit; }
 .preferencias-load-error .notice { width: 100%; }
 .preferencias-server-error { margin: 0; }
 
+/* Conceptual 2D proposal (US-05) */
+.propuesta-panel { display: flex; flex-direction: column; gap: 18px; }
+.propuesta-panel .espacios-header h2 { margin: 7px 0; }
+.propuesta-panel .espacios-header .button { height: 42px; padding: 0 18px; }
+.propuesta-panel > .banner { margin: 0; }
+.propuesta-pendientes { padding: 13px 15px; border: 1px solid #ecd9a8; border-radius: 9px; background: #fff9e8; color: #7a5a12; }
+.propuesta-pendientes h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; }
+.propuesta-pendientes ul { margin: 8px 0 0; padding-left: 22px; font-size: 12px; line-height: 1.6; }
+.propuesta-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.propuesta-version-select { min-width: 260px; }
+.propuesta-version-select select { height: 40px; }
+.version-chip { display: inline-flex; align-items: center; min-height: 32px; padding: 0 11px; border: 1px solid #c5dccb; border-radius: 999px; background: #f1f8f2; color: var(--green-dark); font-size: 11px; font-weight: 700; }
+.planta-tabs { display: flex; gap: 4px; margin-left: auto; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: #f0f1eb; }
+.layout-figure { margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.layout-canvas { display: block; width: 100%; height: auto; margin: 0 auto; }
+.layout-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin-top: 10px; color: var(--muted); font-size: 11px; }
+.layout-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { display: inline-block; width: 14px; height: 10px; border: 1.5px solid var(--zone-color, #a3aaa2); border-radius: 2px; background: var(--zone-bg, #efefea); }
+.legend-circulacion { border-color: #cfd2c9; background: #e7e8e1; }
+.legend-retiro { border: 1px dashed #a3aaa2; background: transparent; }
+.balance-negative { color: #a63d35; font-weight: 700; }
+
 @media (max-width: 900px) {
   .main-layout { width: min(620px, calc(100% - 40px)); grid-template-columns: 1fr; gap: 30px; margin-top: 28px; }
   .intro-panel { min-height: 295px; padding: 25px; }
@@ -226,6 +248,7 @@ button { color: inherit; }
   .project-create .button { margin-top: 0; }
   .catalog-zones { grid-template-columns: 1fr; }
   .espacios-header { grid-template-columns: 1fr; align-items: stretch; }
+  .planta-tabs { margin-left: 0; }
 }
 
 @media (max-width: 540px) {
