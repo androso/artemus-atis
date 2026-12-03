@@ -5,8 +5,11 @@ import type {
   AuthRedirect,
   AuthResponse,
   AuthSession,
+  ComparacionVersiones,
+  ConflictoEspacial,
   CreateProjectInput,
   EspacioCatalogoItem,
+  EspacioEditado,
   EspacioInput,
   EspacioRequerido,
   EspaciosResponse,
@@ -30,6 +33,7 @@ import type {
   Terreno,
   TerrenoConsulta,
   TerrenoInput,
+  TipoConflicto,
   VersionLayout,
   ZonaGeometria,
 } from '../types/artemus';
@@ -626,6 +630,9 @@ function parseGeometria(value: unknown): GeometriaLayout {
         return { id, nombre, zona, planta, area_solicitada, area_obtenida, diferencia };
       }),
     },
+    ...(value.editado_manualmente === true ? { editado_manualmente: true } : {}),
+    ...(isNonEmptyString(value.version_origen) ? { version_origen: value.version_origen } : {}),
+    ...(isNonEmptyString(value.restaurada_desde) ? { restaurada_desde: value.restaurada_desde } : {}),
   };
 }
 
@@ -688,7 +695,11 @@ export async function getPropuesta(proyectoId: string): Promise<PropuestaRespons
  * fail with HTTP 400 (`detalles.pendientes`); overoccupation with HTTP 422.
  */
 export async function generatePropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
-  const body = okBody(await requestJson('POST', `${propuestaPath(proyectoId)}/generar`));
+  return parseVersionResult(await requestJson('POST', `${propuestaPath(proyectoId)}/generar`));
+}
+
+function parseVersionResult(value: unknown): GenerarPropuestaResult {
+  const body = okBody(value);
   if (typeof body.mensaje !== 'string') throw invalidResponse();
   return {
     ok: true,
@@ -697,4 +708,100 @@ export async function generatePropuesta(proyectoId: string): Promise<GenerarProp
     version: parseVersion(body.version),
     versiones: parseArray(body.versiones, parseVersion),
   };
+}
+
+// Editing, restoring and comparing versions (US-06)
+
+function versionPath(proyectoId: string, versionId: string): string {
+  return `${projectPath(proyectoId)}/versiones/${encodeURIComponent(versionId)}`;
+}
+
+/** A new alternative layout (the next variant) as a new major version: v2.0, v3.0, … */
+export async function regeneratePropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
+  return parseVersionResult(await requestJson('POST', `${propuestaPath(proyectoId)}/regenerar`));
+}
+
+/**
+ * Save manual moves and resizes of `versionId` as a new minor version (v1.1, …).
+ * Collisions, rooms outside the plot and rooms without access fail with HTTP 422
+ * and `detalles.conflictos` (read them with `conflictosDe`); nothing is stored.
+ */
+export async function editVersionLayout(
+  proyectoId: string,
+  versionId: string,
+  espacios: EspacioEditado[],
+): Promise<GenerarPropuestaResult> {
+  return parseVersionResult(await requestJson('POST', `${versionPath(proyectoId, versionId)}/editar`, { espacios }));
+}
+
+/** Copy an earlier version as the new working draft, without touching the history. */
+export async function restoreVersionLayout(proyectoId: string, versionId: string): Promise<GenerarPropuestaResult> {
+  return parseVersionResult(await requestJson('POST', `${versionPath(proyectoId, versionId)}/restaurar`));
+}
+
+function parseNumeroONulo(value: unknown): number | null {
+  if (value === null) return null;
+  if (!isFiniteNumber(value)) throw invalidResponse();
+  return value;
+}
+
+function parseResumenVersion(value: unknown): ComparacionVersiones['version_1'] {
+  if (!isRecord(value)) throw invalidResponse();
+  const { version_id, codigo_version, area_obtenida } = value;
+  if (!isNonEmptyString(version_id) || !isNonEmptyString(codigo_version) || !isFiniteNumber(area_obtenida)) {
+    throw invalidResponse();
+  }
+  return { version_id, codigo_version, area_obtenida };
+}
+
+/** Room-by-room differences from version `v1` to version `v2`. */
+export async function compareVersions(proyectoId: string, v1: string, v2: string): Promise<ComparacionVersiones> {
+  const query = new URLSearchParams({ v1, v2 });
+  const body = okBody(await requestJson('GET', `${propuestaPath(proyectoId)}/comparar?${query.toString()}`));
+  const comparacion = body.comparacion;
+  if (!isRecord(comparacion)) throw invalidResponse();
+  const { diferencia_area_total, recintos_modificados, resumen } = comparacion;
+  if (!isFiniteNumber(diferencia_area_total) || !isFiniteNumber(recintos_modificados) || typeof resumen !== 'string') {
+    throw invalidResponse();
+  }
+  return {
+    version_1: parseResumenVersion(comparacion.version_1),
+    version_2: parseResumenVersion(comparacion.version_2),
+    diferencia_area_total,
+    recintos_modificados,
+    resumen,
+    cambios: parseArray(comparacion.cambios, (item) => {
+      if (!isRecord(item)) throw invalidResponse();
+      const { id, nombre, planta, delta_area } = item;
+      if (!isNonEmptyString(id) || !isNonEmptyString(nombre) || !isPlanta(planta) || !isFiniteNumber(delta_area)) {
+        throw invalidResponse();
+      }
+      return {
+        id, nombre, planta, delta_area,
+        area_v1: parseNumeroONulo(item.area_v1),
+        area_v2: parseNumeroONulo(item.area_v2),
+        desplazamiento_m: parseNumeroONulo(item.desplazamiento_m),
+      };
+    }),
+  };
+}
+
+const TIPOS_CONFLICTO: readonly TipoConflicto[] = [
+  'SOLAPE', 'FUERA_DE_LIMITES', 'DIMENSION_INVALIDA', 'SIN_ACCESO', 'SIN_ENTRADA', 'CIRCULACION_FIJA',
+];
+
+/** The spatial conflicts of a rejected edit (HTTP 422 `detalles.conflictos`), or []. */
+export function conflictosDe(error: unknown): ConflictoEspacial[] {
+  if (!(error instanceof ArtemusApiError) || !Array.isArray(error.detalles.conflictos)) return [];
+  return error.detalles.conflictos.flatMap((item: unknown): ConflictoEspacial[] => {
+    if (!isRecord(item) || typeof item.mensaje !== 'string') return [];
+    const tipo = TIPOS_CONFLICTO.find((t) => t === item.tipo);
+    if (!tipo) return [];
+    const conflicto: ConflictoEspacial = { tipo, mensaje: item.mensaje };
+    for (const campo of ['espacio_id', 'otro_espacio_id', 'nombre', 'otro_nombre'] as const) {
+      const valor = item[campo];
+      if (typeof valor === 'string') conflicto[campo] = valor;
+    }
+    return [conflicto];
+  });
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent } from 'react';
 import type {
   EspacioZona,
   GeometriaEspacio,
@@ -7,14 +7,42 @@ import type {
   GeometriaVentana,
 } from '../types/artemus';
 import { formatArea } from '../espacios/validation';
+import {
+  PASO_EDICION,
+  ajustarRecinto,
+  enEsquinaDeRedimension,
+  limitesConstruibles,
+  moverRecinto,
+  recintoEnPunto,
+  redimensionarRecinto,
+} from '../propuesta/edicion';
 import { crearTransformacion, espaciosDePlanta, etiquetaRecinto, type PixelRect, type Transformacion } from '../propuesta/layout';
+
+/** Edit mode (US-06): rooms can be selected, dragged and resized from their top-right corner. */
+export interface EdicionLienzo {
+  seleccionadoId: string | null;
+  /** Rooms drawn in red: they collide, leave the plot or have no access. */
+  enConflicto: Set<string>;
+  onSeleccionar: (id: string | null) => void;
+  onCambiar: (espacio: GeometriaEspacio) => void;
+}
 
 interface LayoutCanvasProps {
   geometria: GeometriaLayout;
   planta: number;
   /** Version code for the accessible description, e.g. "v2.0". */
   codigoVersion: string;
+  edicion?: EdicionLienzo;
 }
+
+interface Arrastre {
+  modo: 'mover' | 'redimensionar';
+  inicio: { x: number; y: number };
+  original: GeometriaEspacio;
+}
+
+/** Pixels around the top-right corner of the selected room that grab the resize handle. */
+const RADIO_ASA = 9;
 
 /** Logical drawing size; the canvas scales down with CSS on narrow screens. */
 const ANCHO_LIENZO = 760;
@@ -80,6 +108,26 @@ function dibujarEspacio(ctx: CanvasRenderingContext2D, espacio: GeometriaEspacio
   ctx.strokeStyle = colores.trazo;
   ctx.lineWidth = 1.5;
   ctx.strokeRect(r.x, r.y, r.w, r.h);
+}
+
+/** A room that cannot be saved as it is: red fill and outline over its normal drawing. */
+function dibujarConflicto(ctx: CanvasRenderingContext2D, r: PixelRect) {
+  ctx.fillStyle = 'rgba(214, 69, 65, 0.22)';
+  ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.strokeStyle = '#c0392b';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(r.x, r.y, r.w, r.h);
+}
+
+/** The selected room: a strong outline and the resize handle on its top-right corner. */
+function dibujarSeleccion(ctx: CanvasRenderingContext2D, r: PixelRect) {
+  ctx.strokeStyle = '#1f3a2b';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 3]);
+  ctx.strokeRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#1f3a2b';
+  ctx.fillRect(r.x + r.w - 5, r.y - 5, 10, 10);
 }
 
 /** A dashed, labeled area that is not a room: a parking bay or the expansion reserve. */
@@ -166,14 +214,88 @@ function dibujarVentana(ctx: CanvasRenderingContext2D, t: Transformacion, ventan
   }
 }
 
-/** Read-only 2D drawing of one floor: plot, setbacks, rooms, circulation, openings, parking and expansion. */
-export default function LayoutCanvas({ geometria, planta, codigoVersion }: LayoutCanvasProps) {
+/**
+ * 2D drawing of one floor: plot, setbacks, rooms, circulation, openings, parking
+ * and expansion. With `edicion`, rooms can be dragged and resized with the mouse,
+ * or moved with the arrow keys (Shift + arrows resizes).
+ */
+export default function LayoutCanvas({ geometria, planta, codigoVersion, edicion }: LayoutCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const arrastre = useRef<Arrastre | null>(null);
   const { terreno } = geometria;
   const transformacion = useMemo(
     () => crearTransformacion(terreno, ANCHO_LIENZO, MARGEN, ALTO_MAXIMO),
     [terreno],
   );
+  const seleccionadoId = edicion?.seleccionadoId ?? null;
+  const enConflicto = edicion?.enConflicto;
+
+  /** Pointer position in plot meters (the canvas may be scaled down by CSS). */
+  function puntoEnMetros(event: PointerEvent<HTMLCanvasElement>) {
+    const caja = event.currentTarget.getBoundingClientRect();
+    const escala = caja.width > 0 ? transformacion.ancho / caja.width : 1;
+    return transformacion.metros((event.clientX - caja.left) * escala, (event.clientY - caja.top) * escala);
+  }
+
+  function otrosDePlanta(id: string) {
+    return geometria.espacios.filter((e) => e.planta === planta && e.id !== id);
+  }
+
+  function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
+    if (!edicion) return;
+    const punto = puntoEnMetros(event);
+    const seleccionado = geometria.espacios.find((e) => e.id === seleccionadoId && e.planta === planta);
+    const tolerancia = RADIO_ASA / transformacion.escala;
+    if (seleccionado && enEsquinaDeRedimension(seleccionado, punto.x, punto.y, tolerancia)) {
+      arrastre.current = { modo: 'redimensionar', inicio: punto, original: seleccionado };
+    } else {
+      const recinto = recintoEnPunto(geometria.espacios, planta, punto.x, punto.y);
+      edicion.onSeleccionar(recinto?.id ?? null);
+      arrastre.current = recinto ? { modo: 'mover', inicio: punto, original: recinto } : null;
+    }
+    if (arrastre.current) event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
+    const actual = arrastre.current;
+    if (!edicion || !actual) return;
+    const punto = puntoEnMetros(event);
+    const dx = punto.x - actual.inicio.x;
+    const dy = punto.y - actual.inicio.y;
+    const otros = otrosDePlanta(actual.original.id);
+    const limites = limitesConstruibles(geometria);
+    edicion.onCambiar(
+      actual.modo === 'mover'
+        ? moverRecinto(actual.original, dx, dy, otros, limites)
+        : redimensionarRecinto(actual.original, dx, dy, otros, limites),
+    );
+  }
+
+  function handlePointerUp(event: PointerEvent<HTMLCanvasElement>) {
+    if (arrastre.current) event.currentTarget.releasePointerCapture?.(event.pointerId);
+    arrastre.current = null;
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLCanvasElement>) {
+    if (!edicion) return;
+    if (event.key === 'Escape') {
+      edicion.onSeleccionar(null);
+      return;
+    }
+    const seleccionado = geometria.espacios.find((e) => e.id === seleccionadoId);
+    const flechas: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
+    };
+    const direccion = flechas[event.key];
+    if (!seleccionado || !direccion) return;
+    event.preventDefault();
+    const [dx, dy] = direccion.map((d) => d * PASO_EDICION);
+    edicion.onCambiar(
+      event.shiftKey
+        ? ajustarRecinto(seleccionado, { ancho: seleccionado.ancho + dx, alto: seleccionado.alto + dy })
+        : ajustarRecinto(seleccionado, { x: seleccionado.x + dx, y: seleccionado.y + dy }),
+    );
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -231,6 +353,11 @@ export default function LayoutCanvas({ geometria, planta, codigoVersion }: Layou
     for (const puerta of geometria.puertas.filter((p) => p.planta === planta)) {
       dibujarPuerta(ctx, transformacion, puerta);
     }
+    for (const espacio of espaciosDePlanta(geometria, planta)) {
+      const r = transformacion.rect(espacio.x, espacio.y, espacio.ancho, espacio.alto);
+      if (enConflicto?.has(espacio.id)) dibujarConflicto(ctx, r);
+      if (espacio.id === seleccionadoId) dibujarSeleccion(ctx, r);
+    }
     // Labels last, so door swings never cover them.
     for (const espacio of espaciosDePlanta(geometria, planta).filter((e) => !e.es_circulacion)) {
       const r = transformacion.rect(espacio.x, espacio.y, espacio.ancho, espacio.alto);
@@ -249,26 +376,37 @@ export default function LayoutCanvas({ geometria, planta, codigoVersion }: Layou
     ctx.textBaseline = 'bottom';
     ctx.fillText(`Fondo ${formatArea(terreno.fondo)} m`, 0, 0);
     ctx.restore();
-  }, [geometria, planta, terreno, transformacion]);
+  }, [geometria, planta, terreno, transformacion, seleccionadoId, enConflicto]);
 
   const recintos = espaciosDePlanta(geometria, planta).filter((espacio) => !espacio.es_circulacion);
   const descripcion = `Plano de la planta ${planta}, versión ${codigoVersion}: `
     + (recintos.length > 0
       ? recintos.map((recinto) => `${recinto.nombre} ${formatArea(recinto.area_obtenida)} m²`).join(', ')
-      : 'solo circulación y escalera');
+      : 'solo circulación y escalera')
+    + (edicion
+      ? '. Modo edición: haga clic en un recinto para seleccionarlo, arrástrelo para moverlo o arrastre su esquina '
+        + 'superior derecha para cambiar su tamaño. Con el teclado, las flechas lo mueven y Mayús + flechas cambian su tamaño.'
+      : '');
 
   return (
     <canvas
       ref={canvasRef}
-      className="layout-canvas"
+      className={edicion ? 'layout-canvas layout-canvas-editable' : 'layout-canvas'}
       width={transformacion.ancho}
       height={transformacion.alto}
       style={{
         maxWidth: `${transformacion.ancho}px`,
         aspectRatio: `${transformacion.ancho} / ${transformacion.alto}`,
       }}
-      role="img"
+      role={edicion ? 'application' : 'img'}
+      aria-roledescription={edicion ? 'editor de plano' : undefined}
       aria-label={descripcion}
+      tabIndex={edicion ? 0 : undefined}
+      onPointerDown={edicion ? handlePointerDown : undefined}
+      onPointerMove={edicion ? handlePointerMove : undefined}
+      onPointerUp={edicion ? handlePointerUp : undefined}
+      onPointerCancel={edicion ? handlePointerUp : undefined}
+      onKeyDown={edicion ? handleKeyDown : undefined}
     />
   );
 }

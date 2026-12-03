@@ -11,7 +11,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
 from src.controllers.exceptions import (
@@ -31,7 +31,11 @@ RUTA_ESPACIO = re.compile(
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
 RUTA_PROPUESTA = re.compile(
-    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?P<generar>/generar)?"
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?:/(?P<accion>generar|regenerar|comparar))?"
+)
+RUTA_VERSION = re.compile(
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/versiones/(?P<version_id>[A-Za-z0-9-]{1,64})"
+    r"/(?P<accion>editar|restaurar)"
 )
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
@@ -204,6 +208,18 @@ def create_server(
                 return None
             return payload
 
+        def _read_empty_body(self, error: str) -> bool:
+            """Accept a mutation whose body is empty or {}; else answer and return False."""
+            if not self._check_mutation(permit_empty_body=True):
+                return False
+            payload = self._read_json(permit_empty_body=True)
+            if self.headers.get("Content-Length", "0") != "0" and payload is None:
+                return False
+            if payload not in (None, {}):
+                self._send_error(HTTPStatus.BAD_REQUEST, error)
+                return False
+            return True
+
         def _cookie_token(self) -> str | None:
             raw_cookie = self.headers.get("Cookie", "")
             try:
@@ -232,32 +248,58 @@ def create_server(
             return sesion["usuario"]
 
         def _dispatch_proyectos(self, method: str, path: str) -> None:
-            """Routes under /api/proyectos (US-02 to US-05). Domain errors reach _dispatch."""
+            """Routes under /api/proyectos (US-02 to US-06). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
+            frm_generador = self._server.context.frm_generador_layout
 
             match_propuesta = RUTA_PROPUESTA.fullmatch(path)
             if match_propuesta is not None:
                 proyecto_id = match_propuesta["proyecto_id"]
-                generar = match_propuesta["generar"] is not None
-                frm_generador = self._server.context.frm_generador_layout
-                if not generar and method == "GET":
+                accion = match_propuesta["accion"]
+                if accion is None and method == "GET":
                     result = frm_generador.listar_versiones(self._usuario_actual(), proyecto_id)
                     self._send_json(HTTPStatus.OK, result)
                     return
-                if generar and method == "POST":
+                if accion == "comparar" and method == "GET":
+                    consulta = parse_qs(urlsplit(self.path).query)
+                    v1, v2 = consulta.get("v1", [""])[0], consulta.get("v2", [""])[0]
+                    if not v1 or not v2:
+                        self._send_error(HTTPStatus.BAD_REQUEST, "Indique las dos versiones a comparar en v1 y v2.")
+                        return
+                    result = frm_generador.comparar_versiones(self._usuario_actual(), proyecto_id, v1, v2)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if accion in ("generar", "regenerar") and method == "POST":
                     # Generation reads everything from the stored project: the body is empty or {}.
-                    if not self._check_mutation(permit_empty_body=True):
+                    if not self._read_empty_body("El cuerpo de la generación debe estar vacío."):
                         return
-                    payload = self._read_json(permit_empty_body=True)
-                    if self.headers.get("Content-Length", "0") != "0" and payload is None:
-                        return
-                    if payload not in (None, {}):
-                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de la generación debe estar vacío.")
-                        return
-                    result = frm_generador.generar_layout(self._usuario_actual(), proyecto_id)
+                    if accion == "generar":
+                        result = frm_generador.generar_layout(self._usuario_actual(), proyecto_id)
+                    else:
+                        result = frm_generador.regenerar_layout(self._usuario_actual(), proyecto_id)
                     self._send_json(HTTPStatus.CREATED, result)
                     return
                 self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
+
+            match_version = RUTA_VERSION.fullmatch(path)
+            if match_version is not None:
+                proyecto_id, version_id = match_version["proyecto_id"], match_version["version_id"]
+                if method != "POST":
+                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    return
+                if match_version["accion"] == "restaurar":
+                    if not self._read_empty_body("El cuerpo de la restauración debe estar vacío."):
+                        return
+                    result = frm_generador.restaurar_version(self._usuario_actual(), proyecto_id, version_id)
+                else:
+                    if not self._check_mutation():
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    result = frm_generador.editar_layout(self._usuario_actual(), proyecto_id, version_id, payload)
+                self._send_json(HTTPStatus.CREATED, result)
                 return
 
             match_preferencias = RUTA_PREFERENCIAS.fullmatch(path)

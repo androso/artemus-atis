@@ -45,10 +45,24 @@ _SELECT_VERSION = """
 """
 
 
+def version_mayor(version: dict[str, Any]) -> int:
+    """Major number of a version: each generation starts a new one (US-05)."""
+    return int(version["geometria"].get("version_mayor", version["numero"]))
+
+
+def version_menor(version: dict[str, Any]) -> int:
+    """Minor number: each manual edit or restore of that major adds one (US-06)."""
+    return int(version["geometria"].get("version_menor", 0))
+
+
 def _hidratar(row: Any) -> dict[str, Any]:
+    # ``numero`` is the sequential, unique number of the version. The code shown to
+    # the user (v1.0, v1.1, v2.0) comes from the major and minor numbers stored in
+    # the geometry when the version was written; older versions have neither and
+    # read as v<numero>.0.
     version = dict(row)
     version["geometria"] = json.loads(version.pop("geometria_json"))
-    version["codigo_version"] = f"v{version['numero']}.0"
+    version["codigo_version"] = f"v{version_mayor(version)}.{version_menor(version)}"
     return version
 
 

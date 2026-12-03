@@ -18,7 +18,9 @@ from typing import Any
 from src.bootstrap import PROYECTO_DEMO, crear_aplicacion, poblar_datos_demo
 from src.controllers.layout_engine import (
     LayoutImposible,
+    aplicar_edicion,
     calcular_balance_areas,
+    comparar_versiones_geometria,
     es_bano,
     generar_geometria_2d,
     rectangulo_construible,
@@ -451,8 +453,8 @@ class TestMotorGeometria(unittest.TestCase):
             self.assertFalse(es_dormitorio(tipo) or es_bano(tipo), tipo)
 
 
-class TestUS05PropuestaHTTP(unittest.TestCase):
-    """Prerequisites, generation, versions, rollback and permissions over HTTP."""
+class _ServidorPropuestaHTTP(unittest.TestCase):
+    """A local server with three users and an empty project, plus request helpers."""
 
     def setUp(self) -> None:
         temp_dir = tempfile.TemporaryDirectory(prefix="artemus-us05-")
@@ -581,6 +583,9 @@ class TestUS05PropuestaHTTP(unittest.TestCase):
     def _estado_proyecto(self) -> str:
         _, body, _ = self._request("GET", f"/api/proyectos/{self.proyecto_id}", cookie=self.duena)
         return body["proyecto"]["estado"]
+
+class TestUS05PropuestaHTTP(_ServidorPropuestaHTTP):
+    """Prerequisites, generation, versions, rollback and permissions over HTTP."""
 
     def test_proyecto_vacio_lista_todos_los_pendientes(self) -> None:
         status, body, _ = self._request("GET", self.ruta, cookie=self.duena)
@@ -820,6 +825,382 @@ class TestUS05PropuestaHTTP(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self._contar("propuestas"), 0)
         self.assertEqual(self._contar("versiones_layout"), 0)
+
+
+def _cambio(espacio: dict[str, Any], **medidas: float) -> dict[str, Any]:
+    """An edit of one space: its current place with some measures replaced."""
+    base = {campo: espacio[campo] for campo in ("x", "y", "ancho", "alto")}
+    base.update({campo: round(valor, 2) for campo, valor in medidas.items()})
+    return {"id": espacio["id"], "planta": espacio["planta"], **base}
+
+
+def _edicion_valida(geometria: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A 30 cm shrink of some room, from one of its sides, that keeps the layout valid."""
+    for espacio in geometria["espacios"]:
+        if espacio["es_circulacion"]:
+            continue
+        x, y, ancho, alto = espacio["x"], espacio["y"], espacio["ancho"], espacio["alto"]
+        for medidas in (
+            {"ancho": ancho - 0.3}, {"x": x + 0.3, "ancho": ancho - 0.3},
+            {"alto": alto - 0.3}, {"y": y + 0.3, "alto": alto - 0.3},
+        ):
+            cambio = _cambio(espacio, **medidas)
+            nueva, conflictos = aplicar_edicion(geometria, [cambio])
+            if not conflictos:
+                return cambio, nueva
+    raise AssertionError("Ningún recinto admite una reducción válida de 30 cm.")
+
+
+def _geometria_casa(**preferencias: Any) -> dict[str, Any]:
+    return generar_geometria_2d(
+        {**TERRENO_BASE, "frente": 14.0, "fondo": 30.0, "area_total": 420.0},
+        ESPACIOS_CASA,
+        _preferencias(**preferencias),
+    )
+
+
+class TestEdicionGeometria(unittest.TestCase):
+    """US-06: manual edits are checked like a generated layout, and versions compare."""
+
+    def test_edicion_valida_recalcula_aberturas_y_balance(self) -> None:
+        geometria = _geometria_casa(estacionamientos=1, ampliacion=True)
+
+        cambio, nueva = _edicion_valida(geometria)
+
+        editado = next(e for e in nueva["espacios"] if e["id"] == cambio["id"])
+        self.assertEqual((editado["x"], editado["y"], editado["ancho"], editado["alto"]),
+                         (cambio["x"], cambio["y"], cambio["ancho"], cambio["alto"]))
+        self.assertAlmostEqual(editado["area_obtenida"], cambio["ancho"] * cambio["alto"], delta=TOL)
+        detalle = next(d for d in nueva["balance_areas"]["detalle"] if d["id"] == cambio["id"])
+        self.assertAlmostEqual(detalle["area_obtenida"], editado["area_obtenida"], delta=TOL)
+        self.assertEqual(nueva["balance_areas"], calcular_balance_areas(nueva["espacios"]))
+        self.assertEqual(_no_alcanzables(nueva), [])
+        self.assertEqual(validar_accesos(nueva["espacios"], nueva["puertas"]), [])
+        # The doors follow the new walls: each one still sits on the edge of a space.
+        for puerta in nueva["puertas"]:
+            self.assertTrue(any(_sobre_borde(puerta, e) for e in nueva["espacios"] if e["planta"] == puerta["planta"]))
+        # The stored geometry is not touched.
+        original = next(e for e in geometria["espacios"] if e["id"] == cambio["id"])
+        self.assertNotEqual((original["ancho"], original["alto"]), (editado["ancho"], editado["alto"]))
+
+    def test_colision_entre_recintos(self) -> None:
+        geometria = _geometria_casa()
+        a, b = [e for e in geometria["espacios"] if not e["es_circulacion"]][:2]
+
+        _, conflictos = aplicar_edicion(geometria, [_cambio(a, x=b["x"], y=b["y"])])
+
+        solapes = [c for c in conflictos if c["tipo"] == "SOLAPE"]
+        self.assertTrue(solapes)
+        self.assertTrue(any({c["espacio_id"], c["otro_espacio_id"]} == {a["id"], b["id"]} for c in solapes))
+
+    def test_fuera_del_terreno(self) -> None:
+        geometria = _geometria_casa()
+        recinto = next(e for e in geometria["espacios"] if not e["es_circulacion"])
+
+        _, conflictos = aplicar_edicion(geometria, [_cambio(recinto, x=0.0)])
+
+        self.assertIn(("FUERA_DE_LIMITES", recinto["id"]), {(c["tipo"], c.get("espacio_id")) for c in conflictos})
+
+    def test_fuera_del_rectangulo_construible_de_un_terreno_irregular(self) -> None:
+        # 10 × 20 m with only 100 m²: the buildable rectangle is shallower than the setbacks allow.
+        terreno = {**TERRENO_BASE, "area_total": 100.0}
+        geometria = generar_geometria_2d(terreno, ESPACIOS_CASA[:3] + ESPACIOS_CASA[5:6], _preferencias())
+        fondo_construible = geometria["terreno"]["origen_y"] + geometria["terreno"]["fondo_construible"]
+        self.assertLess(fondo_construible, 19.0)
+        recinto = next(e for e in geometria["espacios"] if not e["es_circulacion"])
+
+        _, conflictos = aplicar_edicion(geometria, [_cambio(recinto, y=fondo_construible - recinto["alto"] + 0.5)])
+
+        self.assertIn("FUERA_DE_LIMITES", {c["tipo"] for c in conflictos})
+
+    def test_choque_con_un_estacionamiento(self) -> None:
+        geometria = _geometria_casa(estacionamientos=1)
+        bahia = geometria["estacionamientos_geom"][0]
+        recinto = next(e for e in geometria["espacios"] if not e["es_circulacion"] and e["planta"] == 1)
+
+        _, conflictos = aplicar_edicion(geometria, [_cambio(recinto, x=bahia["x"], y=bahia["y"])])
+
+        self.assertIn("Estac. 1", {c.get("otro_nombre") for c in conflictos})
+
+    def test_la_circulacion_queda_fija(self) -> None:
+        geometria = _geometria_casa()
+        vestibulo = next(e for e in geometria["espacios"] if e["id"] == "vestibulo-p1")
+
+        _, conflictos = aplicar_edicion(geometria, [_cambio(vestibulo, ancho=vestibulo["ancho"] + 0.5)])
+
+        self.assertEqual([c["tipo"] for c in conflictos], ["CIRCULACION_FIJA"])
+
+    def test_recinto_aislado_queda_sin_acceso(self) -> None:
+        geometria = _geometria_casa(ampliacion=True)
+        libre = geometria["zona_ampliacion"]
+        self.assertIsNotNone(libre)
+        bano = min(
+            (e for e in geometria["espacios"] if not e["es_circulacion"] and e["planta"] == 1),
+            key=lambda e: e["ancho"] * e["alto"],
+        )
+        self.assertLess(bano["ancho"] + 0.4, libre["ancho"])
+        self.assertLess(bano["alto"] + 0.4, libre["alto"])
+
+        # In the middle of the free strip it touches nothing, so no door reaches it.
+        _, conflictos = aplicar_edicion(geometria, [_cambio(
+            bano,
+            x=libre["x"] + (libre["ancho"] - bano["ancho"]) / 2,
+            y=libre["y"] + (libre["alto"] - bano["alto"]) / 2,
+        )])
+
+        self.assertEqual([(c["tipo"], c["espacio_id"]) for c in conflictos], [("SIN_ACCESO", bano["id"])])
+
+    def test_comparar_versiones(self) -> None:
+        geometria = _geometria_casa()
+        cambio, nueva = _edicion_valida(geometria)
+        v1 = {"version_id": "a", "codigo_version": "v1.0", "geometria": geometria}
+        v2 = {"version_id": "b", "codigo_version": "v1.1", "geometria": nueva}
+
+        iguales = comparar_versiones_geometria(v1, v1)
+        comparacion = comparar_versiones_geometria(v1, v2)
+
+        self.assertEqual(iguales["recintos_modificados"], 0)
+        self.assertEqual(iguales["diferencia_area_total"], 0)
+        self.assertIn("mismos recintos", iguales["resumen"])
+        self.assertEqual(comparacion["recintos_modificados"], 1)
+        fila = next(c for c in comparacion["cambios"] if c["id"] == cambio["id"])
+        original = next(e for e in geometria["espacios"] if e["id"] == cambio["id"])
+        self.assertAlmostEqual(fila["area_v1"], original["ancho"] * original["alto"], delta=TOL)
+        self.assertAlmostEqual(fila["area_v2"], cambio["ancho"] * cambio["alto"], delta=TOL)
+        self.assertAlmostEqual(fila["delta_area"], fila["area_v2"] - fila["area_v1"], delta=TOL)
+        self.assertAlmostEqual(fila["desplazamiento_m"], 0.15, delta=TOL)  # 30 cm off one side moves the center 15 cm
+        self.assertAlmostEqual(comparacion["diferencia_area_total"], fila["delta_area"], delta=TOL)
+        self.assertEqual(
+            len(comparacion["cambios"]), len([e for e in geometria["espacios"] if not e["es_circulacion"]])
+        )
+        self.assertTrue(comparacion["resumen"].startswith("v1.1 frente a v1.0: 1 de"))
+        self.assertIn(original["nombre"], comparacion["resumen"])
+
+
+class TestUS06EdicionHTTP(_ServidorPropuestaHTTP):
+    """US-06 over HTTP: edit, regenerate, restore and compare without losing history."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._preparar_proyecto()
+        status, body = self._generar()
+        self.assertEqual(status, 201, body)
+        self.v1 = body["version"]
+
+    def _ruta_version(self, version_id: str, accion: str) -> str:
+        return f"/api/proyectos/{self.proyecto_id}/versiones/{version_id}/{accion}"
+
+    def _editar(self, version_id: str, espacios: Any, cookie: str | None = None) -> tuple[int, dict[str, Any]]:
+        status, body, _ = self._request(
+            "POST", self._ruta_version(version_id, "editar"), {"espacios": espacios}, cookie or self.duena
+        )
+        return status, body
+
+    def _restaurar(self, version_id: str, cookie: str | None = None) -> tuple[int, dict[str, Any]]:
+        status, body, _ = self._request("POST", self._ruta_version(version_id, "restaurar"), cookie=cookie or self.duena)
+        return status, body
+
+    def _regenerar(self, cookie: str | None = None) -> tuple[int, dict[str, Any]]:
+        status, body, _ = self._request("POST", f"{self.ruta}/regenerar", cookie=cookie or self.duena)
+        return status, body
+
+    def _historial(self) -> dict[str, tuple[str, bool]]:
+        _, body, _ = self._request("GET", self.ruta, cookie=self.duena)
+        return {v["codigo_version"]: (v["estado"], v["es_activa"]) for v in body["versiones"]}
+
+    def test_editar_crea_v1_1_sin_tocar_v1_0(self) -> None:
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+
+        status, body = self._editar(self.v1["version_id"], [cambio])
+
+        self.assertEqual(status, 201, body)
+        version = body["version"]
+        self.assertEqual(version["codigo_version"], "v1.1")
+        self.assertEqual(version["numero"], 2)
+        self.assertTrue(version["es_activa"])
+        geometria = version["geometria"]
+        self.assertTrue(geometria["editado_manualmente"])
+        self.assertEqual(geometria["version_origen"], "v1.0")
+        editado = next(e for e in geometria["espacios"] if e["id"] == cambio["id"])
+        self.assertEqual((editado["ancho"], editado["alto"]), (cambio["ancho"], cambio["alto"]))
+        self.assertEqual(_no_alcanzables(geometria), [])
+        self.assertAlmostEqual(version["area_obtenida"], geometria["balance_areas"]["total_obtenida"], delta=TOL)
+        self.assertEqual(self._historial(), {"v1.1": ("BORRADOR", True), "v1.0": ("OBSOLETA", False)})
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.duena)
+        v1 = next(v for v in consulta["versiones"] if v["codigo_version"] == "v1.0")
+        self.assertEqual(v1["geometria"], self.v1["geometria"])
+
+    def test_ediciones_y_regeneracion_numeran_v1_1_v1_2_v2_0(self) -> None:
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+        _, v11 = self._editar(self.v1["version_id"], [cambio])
+        cambio, _ = _edicion_valida(v11["version"]["geometria"])
+        status, v12 = self._editar(v11["version"]["version_id"], [cambio])
+        self.assertEqual(status, 201, v12)
+
+        status, v20 = self._regenerar()
+
+        self.assertEqual(status, 201, v20)
+        self.assertEqual(v12["version"]["codigo_version"], "v1.2")
+        self.assertEqual(v12["version"]["geometria"]["version_origen"], "v1.1")
+        self.assertEqual(v20["version"]["codigo_version"], "v2.0")
+        self.assertEqual(v20["version"]["geometria"]["variante"], 1)  # the variant follows the major number
+        self.assertIn("alternativa", v20["mensaje"])
+        self.assertEqual(
+            self._historial(),
+            {
+                "v2.0": ("BORRADOR", True), "v1.2": ("OBSOLETA", False),
+                "v1.1": ("OBSOLETA", False), "v1.0": ("OBSOLETA", False),
+            },
+        )
+        self.assertEqual(self._contar("versiones_layout"), 4)
+
+    def test_colision_bloquea_el_guardado(self) -> None:
+        a, b = [e for e in self.v1["geometria"]["espacios"] if not e["es_circulacion"]][:2]
+
+        status, body = self._editar(self.v1["version_id"], [_cambio(a, x=b["x"], y=b["y"])])
+
+        self.assertEqual(status, 422)
+        self.assertIn("rojo", body["error"])
+        self.assertIn("SOLAPE", {c["tipo"] for c in body["detalles"]["conflictos"]})
+        self.assertEqual(self._contar("versiones_layout"), 1)
+        self.assertEqual(self._historial(), {"v1.0": ("BORRADOR", True)})
+
+    def test_fuera_del_terreno_bloquea_el_guardado(self) -> None:
+        recinto = next(e for e in self.v1["geometria"]["espacios"] if not e["es_circulacion"])
+
+        status, body = self._editar(self.v1["version_id"], [_cambio(recinto, y=-2.0)])
+
+        self.assertEqual(status, 422)
+        self.assertIn("FUERA_DE_LIMITES", {c["tipo"] for c in body["detalles"]["conflictos"]})
+        self.assertEqual(self._contar("versiones_layout"), 1)
+
+    def test_version_aceptada_es_de_solo_lectura(self) -> None:
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("UPDATE versiones_layout SET estado = 'ACEPTADA' WHERE version_id = ?", (self.v1["version_id"],))
+        conn.commit()
+        conn.close()
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+
+        status, body = self._editar(self.v1["version_id"], [cambio])
+
+        self.assertEqual(status, 422)
+        self.assertIn("solo lectura", body["error"])
+        self.assertEqual(self._contar("versiones_layout"), 1)
+
+    def test_datos_de_edicion_invalidos(self) -> None:
+        recinto = next(e for e in self.v1["geometria"]["espacios"] if not e["es_circulacion"])
+        for espacios in (
+            [],
+            "no es lista",
+            [{**_cambio(recinto), "id": "no-existe"}],
+            [{**_cambio(recinto), "x": "uno"}],
+            [{**_cambio(recinto), "ancho": 0}],
+            [{**_cambio(recinto), "planta": 2}],
+            [_cambio(recinto), _cambio(recinto)],
+        ):
+            with self.subTest(espacios=espacios):
+                status, _ = self._editar(self.v1["version_id"], espacios)
+                self.assertEqual(status, 400)
+        self.assertEqual(self._contar("versiones_layout"), 1)
+
+    def test_restaurar_copia_una_version_anterior_como_activa(self) -> None:
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+        _, v11 = self._editar(self.v1["version_id"], [cambio])
+        self._regenerar()
+
+        status, body = self._restaurar(v11["version"]["version_id"])
+
+        self.assertEqual(status, 201, body)
+        restaurada = body["version"]
+        self.assertEqual(restaurada["codigo_version"], "v1.2")
+        self.assertTrue(restaurada["es_activa"])
+        self.assertEqual(restaurada["geometria"]["restaurada_desde"], "v1.1")
+        self.assertEqual(restaurada["geometria"]["espacios"], v11["version"]["geometria"]["espacios"])
+        self.assertEqual(restaurada["geometria"]["puertas"], v11["version"]["geometria"]["puertas"])
+        self.assertEqual(
+            self._historial(),
+            {
+                "v1.2": ("BORRADOR", True), "v2.0": ("OBSOLETA", False),
+                "v1.1": ("OBSOLETA", False), "v1.0": ("OBSOLETA", False),
+            },
+        )
+
+    def test_no_se_restaura_la_version_de_trabajo(self) -> None:
+        status, body = self._restaurar(self.v1["version_id"])
+
+        self.assertEqual(status, 422)
+        self.assertIn("ya es la versión de trabajo", body["error"])
+        self.assertEqual(self._contar("versiones_layout"), 1)
+
+    def test_comparar_versiones(self) -> None:
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+        _, v11 = self._editar(self.v1["version_id"], [cambio])
+        v1_id, v11_id = self.v1["version_id"], v11["version"]["version_id"]
+
+        status, body, _ = self._request("GET", f"{self.ruta}/comparar?v1={v1_id}&v2={v11_id}", cookie=self.arquitecto)
+
+        self.assertEqual(status, 200, body)
+        comparacion = body["comparacion"]
+        self.assertEqual(comparacion["version_1"]["codigo_version"], "v1.0")
+        self.assertEqual(comparacion["version_2"]["codigo_version"], "v1.1")
+        self.assertEqual(comparacion["recintos_modificados"], 1)
+        self.assertEqual([c["id"] for c in comparacion["cambios"] if abs(c["delta_area"]) > TOL], [cambio["id"]])
+
+        status, _, _ = self._request("GET", f"{self.ruta}/comparar?v1={v1_id}", cookie=self.duena)
+        self.assertEqual(status, 400)
+        status, _, _ = self._request("GET", f"{self.ruta}/comparar?v1={v1_id}&v2=no-existe", cookie=self.duena)
+        self.assertEqual(status, 404)
+
+    def test_regenerar_sin_propuesta(self) -> None:
+        status, body, _ = self._request("POST", "/api/proyectos", {"nombre": "Casa vacía"}, self.duena)
+        ruta = f"/api/proyectos/{body['proyecto']['proyecto_id']}/propuesta/regenerar"
+
+        status, body, _ = self._request("POST", ruta, cookie=self.duena)
+
+        self.assertEqual(status, 422)
+        self.assertIn("genere la primera", body["error"])
+
+    def test_permisos(self) -> None:
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+        version_id = self.v1["version_id"]
+        for cookie, esperado in ((self.arquitecto, 403), (self.otro, 404)):
+            with self.subTest(esperado=esperado):
+                self.assertEqual(self._editar(version_id, [cambio], cookie)[0], esperado)
+                self.assertEqual(self._restaurar(version_id, cookie)[0], esperado)
+                self.assertEqual(self._regenerar(cookie)[0], esperado)
+        status, _, _ = self._request("GET", f"{self.ruta}/comparar?v1={version_id}&v2={version_id}", cookie=self.otro)
+        self.assertEqual(status, 404)
+        status, _, _ = self._request("POST", self._ruta_version(version_id, "editar"), {"espacios": [cambio]})
+        self.assertEqual(status, 401)
+        self.assertEqual(self._contar("versiones_layout"), 1)
+
+    def test_version_de_otro_proyecto_no_se_encuentra(self) -> None:
+        status, body, _ = self._request("POST", "/api/proyectos", {"nombre": "Casa dos"}, self.duena)
+        otro_proyecto = body["proyecto"]["proyecto_id"]
+        cambio, _ = _edicion_valida(self.v1["geometria"])
+
+        status, _, _ = self._request(
+            "POST", f"/api/proyectos/{otro_proyecto}/versiones/{self.v1['version_id']}/editar",
+            {"espacios": [cambio]}, self.duena,
+        )
+
+        self.assertEqual(status, 404)
+
+    def test_metodos_y_cuerpos(self) -> None:
+        version_id = self.v1["version_id"]
+        for method, path in (
+            ("GET", self._ruta_version(version_id, "editar")),
+            ("PUT", self._ruta_version(version_id, "restaurar")),
+            ("GET", f"{self.ruta}/regenerar"),
+            ("POST", f"{self.ruta}/comparar"),
+        ):
+            with self.subTest(method=method, path=path):
+                status, _, _ = self._request(method, path, cookie=self.duena)
+                self.assertEqual(status, 405)
+        status, _, _ = self._request("POST", self._ruta_version(version_id, "restaurar"), {"x": 1}, self.duena)
+        self.assertEqual(status, 400)
+        status, _, _ = self._request("POST", f"{self.ruta}/regenerar", {"x": 1}, self.duena)
+        self.assertEqual(status, 400)
 
 
 class TestDatosDemo(unittest.TestCase):

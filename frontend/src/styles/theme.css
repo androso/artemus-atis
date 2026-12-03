@@ -245,6 +245,35 @@ button { color: inherit; }
 .version-chip.version-aceptada { border-color: #b9d3e9; background: #eef5fb; color: #2f5f88; }
 .balance-negative { color: #a63d35; font-weight: 700; }
 
+/* US-06: manual editing, version history and comparator */
+.layout-canvas-editable { cursor: grab; touch-action: none; }
+.layout-canvas-editable:active { cursor: grabbing; }
+.layout-canvas-editable:focus-visible { outline: 3px solid rgba(92, 132, 100, .35); outline-offset: 3px; border-radius: 4px; }
+.legend-conflicto { border: 2px solid #c0392b; background: rgba(214, 69, 65, 0.22); }
+.edicion-barra { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid #c5dccb; border-radius: 10px; background: #f6faf6; }
+.edicion-barra-error { border: 2px solid #c0392b; background: #fff3f1; }
+.edicion-barra-cabecera { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.edicion-barra-cabecera h3 { margin: 0; font-size: 14px; }
+.edicion-barra-cabecera p { max-width: 640px; margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.edicion-barra-acciones { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.edicion-medidas { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.edicion-medidas .field select { min-width: 210px; height: 38px; }
+.edicion-medida input { width: 96px; height: 38px; }
+.edicion-area { margin: 0 0 10px; color: #343c35; font-size: 12px; }
+.edicion-conflictos { color: #9b382f; font-size: 12px; }
+.edicion-conflictos p { display: flex; align-items: center; gap: 4px; margin: 0; font-weight: 700; }
+.edicion-conflictos ul { margin: 6px 0 0; padding-left: 20px; line-height: 1.6; }
+.edicion-estado { margin: 0; color: var(--green-dark); font-size: 12px; }
+.propuesta-historial h3, .propuesta-comparador h3 { display: flex; align-items: center; gap: 7px; }
+.historial-abierta { background: #f1f8f2; }
+.historial-acciones { display: flex; flex-wrap: nowrap; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.historial-acciones .button { height: 30px; padding: 0 10px; font-size: 11px; }
+.comparador-controles { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-bottom: 12px; }
+.comparador-controles .field select { min-width: 180px; height: 38px; }
+.comparador-controles .button { height: 38px; }
+.comparador-resumen { margin: 0 0 10px; color: #343c35; font-size: 12px; line-height: 1.5; }
+.comparador-modificado { background: #fff9e8; }
+
 @media (max-width: 900px) {
   .main-layout { width: min(620px, calc(100% - 40px)); grid-template-columns: 1fr; gap: 30px; margin-top: 28px; }
   .intro-panel { min-height: 295px; padding: 25px; }

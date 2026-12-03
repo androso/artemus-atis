@@ -1,7 +1,10 @@
-"""Business rules for generating conceptual 2D proposals (US-05)."""
+"""Business rules for generating (US-05), editing, restoring and comparing (US-06)
+conceptual 2D proposals."""
 
 from __future__ import annotations
 
+import copy
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -12,13 +15,15 @@ from src.models.preferencias_dao import PreferenciasDAO
 from src.models.propuesta_dao import PropuestaDAO
 from src.models.proyecto_dao import ProyectoDAO
 from src.models.terreno_dao import TerrenoDAO
-from src.models.version_layout_dao import VersionLayoutDAO
+from src.models.version_layout_dao import VersionLayoutDAO, version_mayor, version_menor
 
 from .espacio_controller import EspacioController
-from .exceptions import ErrorNegocio, ErrorValidacion
+from .exceptions import ErrorNegocio, ErrorNoEncontrado, ErrorValidacion
 from .layout_engine import (
     LayoutImposible,
     _sin_acentos,
+    aplicar_edicion,
+    comparar_versiones_geometria,
     es_bano,
     generar_geometria_2d,
     validar_accesos,
@@ -29,6 +34,8 @@ from .terreno_controller import TerrenoController
 
 
 ESTADO_PROYECTO_CON_PROPUESTA = "CON_PROPUESTA"
+# Most rooms one edit may send (a house has a few dozen at most).
+MAXIMO_ESPACIOS_EDITADOS = 200
 _PALABRAS_DORMITORIO = ("dormitorio", "habitacion", "cuarto", "recamara", "alcoba")
 
 
@@ -156,8 +163,11 @@ class PropuestaController:
                 )
 
             propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
-            numero = self._version_dao.obtener_siguiente_numero(propuesta["propuesta_id"]) if propuesta else 1
-            variante_efectiva = numero - 1 if variante is None else int(variante)
+            anteriores = self._version_dao.listar_por_propuesta(propuesta["propuesta_id"]) if propuesta else []
+            # Each generation opens the next major version (v1.0, v2.0, …) with the next
+            # layout variant; edits and restores in between only add minor versions.
+            mayor = max((version_mayor(v) for v in anteriores), default=0) + 1
+            variante_efectiva = mayor - 1 if variante is None else int(variante)
             try:
                 geometria = generar_geometria_2d(terreno, espacios, preferencias, variante_efectiva)
             except LayoutImposible as exc:
@@ -175,32 +185,186 @@ class PropuestaController:
                     detalles={"conflictos": conflictos},
                 )
 
-            ahora = datetime.now(timezone.utc).isoformat()
             if propuesta is None:
-                propuesta = self._propuesta_dao.crear(str(uuid.uuid4()), proyecto_id, "BORRADOR", ahora)
+                propuesta = self._propuesta_dao.crear(
+                    str(uuid.uuid4()), proyecto_id, "BORRADOR", datetime.now(timezone.utc).isoformat()
+                )
             else:
                 self._propuesta_dao.actualizar_estado(propuesta["propuesta_id"], "BORRADOR")
                 propuesta["estado"] = "BORRADOR"
-            self._version_dao.marcar_borradores_obsoletos(propuesta["propuesta_id"])
-            balance = geometria["balance_areas"]
-            version = self._version_dao.crear(
-                version_id=str(uuid.uuid4()),
-                propuesta_id=propuesta["propuesta_id"],
-                numero=numero,
-                estado="BORRADOR",
-                area_solicitada=balance["total_solicitada"],
-                area_obtenida=balance["total_obtenida"],
-                geometria=geometria,
-                fecha_generacion=ahora,
-            )
+            geometria["version_mayor"], geometria["version_menor"] = mayor, 0
+            version = self._guardar_version(propuesta, geometria)
             self._proyecto_dao.actualizar_estado(proyecto_id, ESTADO_PROYECTO_CON_PROPUESTA)
-            versiones, activa = self._respuesta_versiones(propuesta)
+            return self._respuesta(
+                propuesta, version, f"Propuesta generada. Se creó la versión {version['codigo_version']}."
+            )
 
+    # --- US-06 ------------------------------------------------------------------------
+
+    def _guardar_version(self, propuesta: dict[str, Any], geometria: dict[str, Any]) -> dict[str, Any]:
+        """Store a new immutable BORRADOR version; the older drafts become OBSOLETA.
+
+        Runs inside the caller's transaction. An ACEPTADA version is never touched.
+        """
+        self._version_dao.marcar_borradores_obsoletos(propuesta["propuesta_id"])
+        balance = geometria["balance_areas"]
+        return self._version_dao.crear(
+            version_id=str(uuid.uuid4()),
+            propuesta_id=propuesta["propuesta_id"],
+            numero=self._version_dao.obtener_siguiente_numero(propuesta["propuesta_id"]),
+            estado="BORRADOR",
+            area_solicitada=balance["total_solicitada"],
+            area_obtenida=balance["total_obtenida"],
+            geometria=geometria,
+            fecha_generacion=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def _respuesta(self, propuesta: dict[str, Any], version: dict[str, Any], mensaje: str) -> dict[str, Any]:
+        versiones, activa = self._respuesta_versiones(propuesta)
         version["es_activa"] = activa is not None and activa["version_id"] == version["version_id"]
-        return {
-            "ok": True,
-            "mensaje": f"Propuesta generada. Se creó la versión {version['codigo_version']}.",
-            "propuesta": propuesta,
-            "version": version,
-            "versiones": versiones,
-        }
+        return {"ok": True, "mensaje": mensaje, "propuesta": propuesta, "version": version, "versiones": versiones}
+
+    def _version_del_proyecto(self, proyecto_id: str, version_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The project's proposal and one of its versions, or ErrorNoEncontrado (404)."""
+        propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
+        version = self._version_dao.obtener_por_id(version_id) if propuesta else None
+        if propuesta is None or version is None or version["propuesta_id"] != propuesta["propuesta_id"]:
+            raise ErrorNoEncontrado("Versión de layout no encontrada en este proyecto.")
+        return propuesta, version
+
+    def _siguiente_menor(self, propuesta: dict[str, Any], mayor: int) -> int:
+        versiones = self._version_dao.listar_por_propuesta(propuesta["propuesta_id"])
+        return max((version_menor(v) for v in versiones if version_mayor(v) == mayor), default=0) + 1
+
+    def regenerar_propuesta(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
+        """An alternative layout: the next variant as a new major version (v2.0, v3.0, …).
+
+        The whole history stays; only the older drafts become OBSOLETA.
+        """
+        with self._bd.bloqueo:
+            self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
+            if self._propuesta_dao.obtener_por_proyecto(proyecto_id) is None:
+                raise ErrorNegocio("El proyecto aún no tiene una propuesta: genere la primera antes de regenerar.")
+        resultado = self.generar_propuesta(proyecto_id, usuario)
+        resultado["mensaje"] = (
+            f"Se generó una alternativa nueva: versión {resultado['version']['codigo_version']}."
+        )
+        return resultado
+
+    @staticmethod
+    def _normalizar_cambios(espacios_editados: Any, geometria: dict[str, Any]) -> list[dict[str, Any]]:
+        """Check the shape of an edit and round it to centimeters, or ErrorValidacion (400)."""
+        if not isinstance(espacios_editados, list) or not espacios_editados:
+            raise ErrorValidacion("Envíe en 'espacios' la lista de recintos con su posición y medidas.")
+        if len(espacios_editados) > MAXIMO_ESPACIOS_EDITADOS:
+            raise ErrorValidacion(f"Una edición admite como máximo {MAXIMO_ESPACIOS_EDITADOS} espacios.")
+        ids = {e["id"] for e in geometria["espacios"]}
+        numero_plantas = int(geometria.get("numero_plantas", 1))
+        cambios: list[dict[str, Any]] = []
+        vistos: set[str] = set()
+        for indice, espacio in enumerate(espacios_editados, start=1):
+            if not isinstance(espacio, dict) or not isinstance(espacio.get("id"), str):
+                raise ErrorValidacion(f"El espacio {indice} de la edición no tiene 'id'.")
+            espacio_id = espacio["id"]
+            if espacio_id not in ids:
+                raise ErrorValidacion(f"El espacio '{espacio_id}' no pertenece a esta versión.")
+            if espacio_id in vistos:
+                raise ErrorValidacion(f"El espacio '{espacio_id}' aparece más de una vez en la edición.")
+            vistos.add(espacio_id)
+            medidas: dict[str, float] = {}
+            for campo in ("x", "y", "ancho", "alto"):
+                valor = espacio.get(campo)
+                if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor):
+                    raise ErrorValidacion(f"'{campo}' del espacio '{espacio_id}' debe ser un número.")
+                medidas[campo] = round(float(valor), 2)
+            if medidas["ancho"] <= 0 or medidas["alto"] <= 0:
+                raise ErrorValidacion(f"El ancho y el alto del espacio '{espacio_id}' deben ser mayores que 0.")
+            planta = espacio.get("planta", 1)
+            if isinstance(planta, bool) or not isinstance(planta, int) or not 1 <= planta <= numero_plantas:
+                raise ErrorValidacion(
+                    f"La planta del espacio '{espacio_id}' debe ser un entero entre 1 y {numero_plantas}."
+                )
+            cambios.append({"id": espacio_id, **medidas, "planta": planta})
+        return cambios
+
+    def editar_layout(
+        self,
+        proyecto_id: str,
+        version_id: str,
+        espacios_editados: Any,
+        usuario: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Save manual moves and resizes as a new minor version (v1.1, v1.2, …).
+
+        The base version stays as it was. An ACEPTADA version is frozen. Collisions,
+        rooms outside the buildable area and rooms left without access answer 422
+        with ``detalles.conflictos``, and nothing is stored.
+        """
+        with self._bd.transaccion():
+            self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
+            propuesta, base = self._version_del_proyecto(proyecto_id, version_id)
+            if base["estado"] == "ACEPTADA":
+                raise ErrorNegocio(
+                    f"La versión {base['codigo_version']} fue aceptada y es de solo lectura. "
+                    "Restáurela para editar una copia."
+                )
+            cambios = self._normalizar_cambios(espacios_editados, base["geometria"])
+            geometria, conflictos = aplicar_edicion(base["geometria"], cambios)
+            if conflictos:
+                raise ErrorNegocio(
+                    "La edición no se guardó: corrija los recintos marcados en rojo. "
+                    + " ".join(conflicto["mensaje"] for conflicto in conflictos),
+                    detalles={"conflictos": conflictos},
+                )
+            mayor = version_mayor(base)
+            geometria.update({
+                "editado_manualmente": True,
+                "version_origen": base["codigo_version"],
+                "version_mayor": mayor,
+                "version_menor": self._siguiente_menor(propuesta, mayor),
+            })
+            geometria.pop("restaurada_desde", None)
+            version = self._guardar_version(propuesta, geometria)
+            return self._respuesta(
+                propuesta, version,
+                f"Edición guardada como versión {version['codigo_version']} "
+                f"(a partir de {base['codigo_version']}).",
+            )
+
+    def restaurar_version(self, proyecto_id: str, version_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
+        """Copy an earlier version as the new working draft, a minor version of its major.
+
+        Nothing in the history is rewritten or deleted.
+        """
+        with self._bd.transaccion():
+            self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
+            propuesta, origen = self._version_del_proyecto(proyecto_id, version_id)
+            if origen["estado"] == "BORRADOR":
+                raise ErrorNegocio(f"La versión {origen['codigo_version']} ya es la versión de trabajo.")
+            geometria = copy.deepcopy(origen["geometria"])
+            mayor = version_mayor(origen)
+            geometria.update({
+                "restaurada_desde": origen["codigo_version"],
+                "version_mayor": mayor,
+                "version_menor": self._siguiente_menor(propuesta, mayor),
+            })
+            version = self._guardar_version(propuesta, geometria)
+            return self._respuesta(
+                propuesta, version,
+                f"Versión {origen['codigo_version']} restaurada como versión de trabajo "
+                f"{version['codigo_version']}.",
+            )
+
+    def comparar_versiones(
+        self,
+        proyecto_id: str,
+        version_id_1: str,
+        version_id_2: str,
+        usuario: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Room-by-room differences from version 1 to version 2 of the project."""
+        with self._bd.bloqueo:
+            self._proyectos.verificar_acceso(proyecto_id, usuario)
+            _, v1 = self._version_del_proyecto(proyecto_id, version_id_1)
+            _, v2 = self._version_del_proyecto(proyecto_id, version_id_2)
+        return {"ok": True, "comparacion": comparar_versiones_geometria(v1, v2)}
