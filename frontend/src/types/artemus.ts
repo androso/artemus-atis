@@ -128,78 +128,152 @@ export interface PreferenciasViviendaResponse {
 
 // Conceptual 2D proposal (US-05). Lengths are meters; y = 0 is the street.
 
-export type ElementoCategoria = 'RECINTO' | 'CIRCULACION' | 'ESCALERA';
 export type EstadoVersion = 'BORRADOR' | 'ACEPTADA' | 'OBSOLETA';
-export type OrigenVersion = 'GENERADA' | 'EDITADA';
+export type ZonaGeometria = EspacioZona | 'circulacion';
+export type OrientacionAbertura = 'horizontal' | 'vertical';
 
-export interface PropuestaElemento {
-  elemento_id: string;
-  categoria: ElementoCategoria;
-  espacio_id: string | null;
+/** A room or a circulation piece (Pasillo, Vestíbulo, Escalera) placed on one floor. */
+export interface GeometriaEspacio {
+  id: string;
+  espacio_requerido_id: string | null;
   nombre: string;
   tipo: string;
-  zona: EspacioZona | null;
+  zona: ZonaGeometria;
+  planta: number;
+  area_solicitada: number;
+  es_circulacion: boolean;
+  x: number;
+  y: number;
+  ancho: number;
+  alto: number;
+  area_obtenida: number;
+}
+
+/** A door on a shared wall; (x, y) is where it starts along that wall. */
+export interface GeometriaPuerta {
+  planta: number;
+  x: number;
+  y: number;
+  ancho: number;
+  orientacion: OrientacionAbertura;
+  principal: boolean;
+}
+
+/** A window on an outer wall; (x, y) is where it starts along that wall. */
+export interface GeometriaVentana {
+  planta: number;
+  x: number;
+  y: number;
+  ancho: number;
+  orientacion: OrientacionAbertura;
+}
+
+export interface GeometriaEstacionamiento {
   planta: number;
   x: number;
   y: number;
   ancho: number;
   alto: number;
-  area_solicitada: number | null;
   area_obtenida: number;
-}
-
-export interface PropuestaVersionResumen {
-  version_id: string;
   etiqueta: string;
-  version_mayor: number;
-  version_menor: number;
-  estado: EstadoVersion;
-  origen: OrigenVersion;
-  fecha_generacion: string;
-  area_solicitada: number;
-  area_obtenida: number;
 }
 
-/** Requested vs obtained area for one required space. */
-export interface PropuestaBalanceItem {
-  espacio_id: string | null;
-  tipo: string;
-  zona: EspacioZona | null;
-  cantidad: number;
+export interface GeometriaAmpliacion {
+  planta: number;
+  x: number;
+  y: number;
+  ancho: number;
+  alto: number;
+  area: number;
+  etiqueta: string;
+}
+
+export interface BalanceAreaItem {
+  id: string;
+  nombre: string;
+  zona: ZonaGeometria;
+  planta: number;
   area_solicitada: number;
   area_obtenida: number;
   diferencia: number;
 }
 
+export interface BalanceAreas {
+  total_solicitada: number;
+  total_obtenida: number;
+  total_circulacion: number;
+  total_construida: number;
+  diferencia_total: number;
+  detalle: BalanceAreaItem[];
+}
+
 /** The plot as it was when the version was generated. */
-export interface PropuestaTerreno {
+export interface GeometriaTerreno {
   frente: number;
   fondo: number;
   retiro: number;
+  orientacion: string | null;
+  area_total: number;
+  area_construible_planta: number;
+  area_construible_total: number;
+  origen_x: number;
+  origen_y: number;
   ancho_construible: number;
   fondo_construible: number;
 }
 
-export interface PropuestaLayout extends PropuestaVersionResumen {
-  proyecto_id: string;
-  terreno: PropuestaTerreno;
+export interface GeometriaLayout {
+  terreno: GeometriaTerreno;
   numero_plantas: number;
+  variante: number;
+  estilo: string | null;
+  estacionamientos: number;
+  ampliacion: boolean;
+  zona_ampliacion: GeometriaAmpliacion | null;
+  estacionamientos_geom: GeometriaEstacionamiento[];
+  espacios: GeometriaEspacio[];
+  puertas: GeometriaPuerta[];
+  ventanas: GeometriaVentana[];
   factor_escala: number;
-  area_circulacion: number;
-  advertencia: string | null;
-  elementos: PropuestaElemento[];
-  balance: PropuestaBalanceItem[];
+  advertencias: string[];
+  balance_areas: BalanceAreas;
 }
 
-/** GET /api/proyectos/<id>/propuestas: pending prerequisites, versions and the latest layout. */
-export interface PropuestasResponse {
-  pendientes: Record<string, string>;
-  versiones: PropuestaVersionResumen[];
-  propuesta: PropuestaLayout | null;
+/** One immutable version of the proposal. Only `estado` ever changes. */
+export interface VersionLayout {
+  version_id: string;
+  propuesta_id: string;
+  numero: number;
+  codigo_version: string;
+  estado: EstadoVersion;
+  es_activa: boolean;
+  area_solicitada: number;
+  area_obtenida: number;
+  geometria: GeometriaLayout;
+  fecha_generacion: string;
 }
 
-/** POST /api/proyectos/<id>/propuestas. */
+export interface Propuesta {
+  propuesta_id: string;
+  proyecto_id: string;
+  estado: string;
+  fecha_creacion: string;
+}
+
+/** GET /api/proyectos/<id>/propuesta. */
+export interface PropuestaResponse {
+  ok: boolean;
+  propuesta: Propuesta | null;
+  versiones: VersionLayout[];
+  version_activa: VersionLayout | null;
+  pendientes: string[];
+}
+
+/** POST /api/proyectos/<id>/propuesta/generar. */
 export interface GenerarPropuestaResult {
-  propuesta: PropuestaLayout;
-  versiones: PropuestaVersionResumen[];
+  ok: boolean;
+  mensaje: string;
+  propuesta: Propuesta;
+  version: VersionLayout;
+  versiones: VersionLayout[];
 }

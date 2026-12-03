@@ -12,28 +12,42 @@ import type {
   EspaciosResponse,
   EspacioZona,
   GenerarPropuestaResult,
+  GeometriaAmpliacion,
+  GeometriaEspacio,
+  GeometriaEstacionamiento,
+  GeometriaLayout,
+  GeometriaPuerta,
+  GeometriaVentana,
   LoginInput,
   Orientacion,
   PreferenciasVivienda,
   PreferenciasViviendaInput,
   PreferenciasViviendaResponse,
-  PropuestaBalanceItem,
-  PropuestaElemento,
-  PropuestaLayout,
-  PropuestasResponse,
-  PropuestaVersionResumen,
+  Propuesta,
+  PropuestaResponse,
   RegistrationInput,
   SaveTerrenoResult,
   Terreno,
   TerrenoConsulta,
   TerrenoInput,
+  VersionLayout,
+  ZonaGeometria,
 } from '../types/artemus';
 
 /** Field name → message, as sent by the API in `campos` on a validation error. */
 export type ArtemusFieldErrors = Record<string, string>;
 
+/**
+ * `detalles` carries the extra data of a rule error: `pendientes` (missing
+ * prerequisites, HTTP 400) or the overoccupation figures (HTTP 422).
+ */
 export class ArtemusApiError extends Error {
-  constructor(message: string, readonly status: number, readonly campos: ArtemusFieldErrors = {}) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly campos: ArtemusFieldErrors = {},
+    readonly detalles: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = 'ArtemusApiError';
   }
@@ -115,7 +129,8 @@ function responseError(value: unknown, status: number): ArtemusApiError {
   const message = isRecord(value) && typeof value.error === 'string'
     ? value.error
     : `No se pudo completar la solicitud (HTTP ${status}).`;
-  return new ArtemusApiError(message, status, parseFieldErrors(value));
+  const detalles = isRecord(value) && isRecord(value.detalles) ? value.detalles : {};
+  return new ArtemusApiError(message, status, parseFieldErrors(value), detalles);
 }
 
 async function postJson(path: string, input: unknown): Promise<unknown> {
@@ -464,138 +479,222 @@ function isPlanta(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 3;
 }
 
-function parseZonaOpcional(value: unknown): EspacioZona | null {
-  if (value === null) return null;
-  if (!isEspacioZona(value)) throw invalidResponse();
-  return value;
+function isZonaGeometria(value: unknown): value is ZonaGeometria {
+  return value === 'circulacion' || isEspacioZona(value);
 }
 
-function parseElemento(value: unknown): PropuestaElemento {
-  if (!isRecord(value)) throw invalidResponse();
-  const {
-    elemento_id, categoria, espacio_id, nombre, tipo, zona, planta, x, y, ancho, alto,
-    area_solicitada, area_obtenida,
-  } = value;
-  if (
-    !isNonEmptyString(elemento_id) ||
-    (categoria !== 'RECINTO' && categoria !== 'CIRCULACION' && categoria !== 'ESCALERA') ||
-    (espacio_id !== null && !isNonEmptyString(espacio_id)) ||
-    !isNonEmptyString(nombre) || !isNonEmptyString(tipo) || !isPlanta(planta) ||
-    !isFiniteNumber(x) || !isFiniteNumber(y) ||
-    !isFiniteNumber(ancho) || ancho <= 0 || !isFiniteNumber(alto) || alto <= 0 ||
-    (area_solicitada !== null && !isFiniteNumber(area_solicitada)) ||
-    !isFiniteNumber(area_obtenida)
-  ) {
-    throw invalidResponse();
-  }
-  return {
-    elemento_id, categoria, espacio_id, nombre, tipo, zona: parseZonaOpcional(zona), planta,
-    x, y, ancho, alto, area_solicitada, area_obtenida,
-  };
+function isOrientacionAbertura(value: unknown): value is 'horizontal' | 'vertical' {
+  return value === 'horizontal' || value === 'vertical';
 }
 
-function parseVersionResumen(value: unknown): PropuestaVersionResumen {
-  if (!isRecord(value)) throw invalidResponse();
-  const {
-    version_id, etiqueta, version_mayor, version_menor, estado, origen, fecha_generacion,
-    area_solicitada, area_obtenida,
-  } = value;
-  if (
-    !isNonEmptyString(version_id) || !isNonEmptyString(etiqueta) ||
-    typeof version_mayor !== 'number' || !Number.isInteger(version_mayor) || version_mayor < 1 ||
-    typeof version_menor !== 'number' || !Number.isInteger(version_menor) || version_menor < 0 ||
-    (estado !== 'BORRADOR' && estado !== 'ACEPTADA' && estado !== 'OBSOLETA') ||
-    (origen !== 'GENERADA' && origen !== 'EDITADA') ||
-    !isNonEmptyString(fecha_generacion) ||
-    !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida)
-  ) {
-    throw invalidResponse();
-  }
-  return {
-    version_id, etiqueta, version_mayor, version_menor, estado, origen, fecha_generacion,
-    area_solicitada, area_obtenida,
-  };
+/** A positive-size rectangle on a valid floor. */
+function hasRect(value: Record<string, unknown>): boolean {
+  return (
+    isPlanta(value.planta) && isFiniteNumber(value.x) && isFiniteNumber(value.y) &&
+    isFiniteNumber(value.ancho) && value.ancho > 0 && isFiniteNumber(value.alto) && value.alto > 0
+  );
 }
 
-function parseBalanceItem(value: unknown): PropuestaBalanceItem {
-  if (!isRecord(value)) throw invalidResponse();
-  const { espacio_id, tipo, zona, cantidad, area_solicitada, area_obtenida, diferencia } = value;
-  if (
-    (espacio_id !== null && !isNonEmptyString(espacio_id)) || !isNonEmptyString(tipo) ||
-    typeof cantidad !== 'number' || !Number.isInteger(cantidad) || cantidad < 1 ||
-    !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida) || !isFiniteNumber(diferencia)
-  ) {
-    throw invalidResponse();
-  }
-  return {
-    espacio_id, tipo, zona: parseZonaOpcional(zona), cantidad, area_solicitada, area_obtenida, diferencia,
-  };
-}
-
-function parsePropuesta(value: unknown): PropuestaLayout {
-  if (!isRecord(value)) throw invalidResponse();
-  const resumen = parseVersionResumen(value);
-  const {
-    proyecto_id, terreno, numero_plantas, factor_escala, area_circulacion, advertencia, elementos, balance,
-  } = value;
-  if (
-    !isNonEmptyString(proyecto_id) || !isRecord(terreno) || !isPlanta(numero_plantas) ||
-    !isFiniteNumber(factor_escala) || factor_escala <= 0 || factor_escala > 1 ||
-    !isFiniteNumber(area_circulacion) ||
-    (advertencia !== null && typeof advertencia !== 'string') ||
-    !Array.isArray(elementos) || !Array.isArray(balance)
-  ) {
-    throw invalidResponse();
-  }
-  const { frente, fondo, retiro, ancho_construible, fondo_construible } = terreno;
-  if (
-    !isFiniteNumber(frente) || frente <= 0 || !isFiniteNumber(fondo) || fondo <= 0 ||
-    !isFiniteNumber(retiro) || retiro < 0 ||
-    !isFiniteNumber(ancho_construible) || !isFiniteNumber(fondo_construible)
-  ) {
-    throw invalidResponse();
-  }
-  return {
-    ...resumen,
-    proyecto_id,
-    terreno: { frente, fondo, retiro, ancho_construible, fondo_construible },
-    numero_plantas,
-    factor_escala,
-    area_circulacion,
-    advertencia,
-    elementos: elementos.map(parseElemento),
-    balance: balance.map(parseBalanceItem),
-  };
-}
-
-function parseVersiones(value: unknown): PropuestaVersionResumen[] {
+function parseArray<T>(value: unknown, parse: (item: unknown) => T): T[] {
   if (!Array.isArray(value)) throw invalidResponse();
-  return value.map(parseVersionResumen);
+  return value.map(parse);
 }
 
-function propuestasPath(proyectoId: string, versionId?: string): string {
-  const path = `${projectPath(proyectoId)}/propuestas`;
-  return versionId ? `${path}/${encodeURIComponent(versionId)}` : path;
-}
-
-export async function getPropuestas(proyectoId: string): Promise<PropuestasResponse> {
-  const body = okBody(await requestJson('GET', propuestasPath(proyectoId)));
-  const { pendientes } = body;
-  if (!isRecord(pendientes) || !Object.values(pendientes).every((mensaje) => typeof mensaje === 'string')) {
+function parseGeometriaEspacio(value: unknown): GeometriaEspacio {
+  if (!isRecord(value) || !hasRect(value)) throw invalidResponse();
+  const { id, espacio_requerido_id, nombre, tipo, zona, area_solicitada, es_circulacion, area_obtenida } = value;
+  if (
+    !isNonEmptyString(id) || (espacio_requerido_id !== null && !isNonEmptyString(espacio_requerido_id)) ||
+    !isNonEmptyString(nombre) || !isNonEmptyString(tipo) || !isZonaGeometria(zona) ||
+    !isFiniteNumber(area_solicitada) || typeof es_circulacion !== 'boolean' || !isFiniteNumber(area_obtenida)
+  ) {
     throw invalidResponse();
   }
   return {
-    pendientes: pendientes as Record<string, string>,
-    versiones: parseVersiones(body.versiones),
-    propuesta: body.propuesta === null ? null : parsePropuesta(body.propuesta),
+    id, espacio_requerido_id, nombre, tipo, zona, planta: value.planta as number, area_solicitada, es_circulacion,
+    x: value.x as number, y: value.y as number, ancho: value.ancho as number, alto: value.alto as number,
+    area_obtenida,
   };
 }
 
-export async function generarPropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
-  const body = okBody(await requestJson('POST', propuestasPath(proyectoId)));
-  return { propuesta: parsePropuesta(body.propuesta), versiones: parseVersiones(body.versiones) };
+function parseAbertura(value: unknown): GeometriaVentana {
+  if (!isRecord(value)) throw invalidResponse();
+  const { planta, x, y, ancho, orientacion } = value;
+  if (
+    !isPlanta(planta) || !isFiniteNumber(x) || !isFiniteNumber(y) ||
+    !isFiniteNumber(ancho) || ancho <= 0 || !isOrientacionAbertura(orientacion)
+  ) {
+    throw invalidResponse();
+  }
+  return { planta, x, y, ancho, orientacion };
 }
 
-export async function getPropuestaVersion(proyectoId: string, versionId: string): Promise<PropuestaLayout> {
-  return parsePropuesta(okBody(await requestJson('GET', propuestasPath(proyectoId, versionId))).propuesta);
+function parsePuerta(value: unknown): GeometriaPuerta {
+  const abertura = parseAbertura(value);
+  const { principal } = value as Record<string, unknown>;
+  if (typeof principal !== 'boolean') throw invalidResponse();
+  return { ...abertura, principal };
+}
+
+function parseEstacionamiento(value: unknown): GeometriaEstacionamiento {
+  if (!isRecord(value) || !hasRect(value)) throw invalidResponse();
+  const { area_obtenida, etiqueta } = value;
+  if (!isFiniteNumber(area_obtenida) || typeof etiqueta !== 'string') throw invalidResponse();
+  return {
+    planta: value.planta as number, x: value.x as number, y: value.y as number,
+    ancho: value.ancho as number, alto: value.alto as number, area_obtenida, etiqueta,
+  };
+}
+
+function parseAmpliacion(value: unknown): GeometriaAmpliacion | null {
+  if (value === null) return null;
+  if (!isRecord(value) || !hasRect(value)) throw invalidResponse();
+  const { area, etiqueta } = value;
+  if (!isFiniteNumber(area) || typeof etiqueta !== 'string') throw invalidResponse();
+  return {
+    planta: value.planta as number, x: value.x as number, y: value.y as number,
+    ancho: value.ancho as number, alto: value.alto as number, area, etiqueta,
+  };
+}
+
+function parseGeometria(value: unknown): GeometriaLayout {
+  if (!isRecord(value) || !isRecord(value.terreno) || !isRecord(value.balance_areas)) throw invalidResponse();
+  const terreno = value.terreno;
+  const numeros = [
+    'frente', 'fondo', 'retiro', 'area_total', 'area_construible_planta', 'area_construible_total',
+    'origen_x', 'origen_y', 'ancho_construible', 'fondo_construible',
+  ] as const;
+  if (!numeros.every((campo) => isFiniteNumber(terreno[campo]))) throw invalidResponse();
+  const balance = value.balance_areas;
+  const totales = [
+    'total_solicitada', 'total_obtenida', 'total_circulacion', 'total_construida', 'diferencia_total',
+  ] as const;
+  const {
+    numero_plantas, variante, estilo, estacionamientos, ampliacion, factor_escala, advertencias,
+  } = value;
+  if (
+    !isPlanta(numero_plantas) || !isFiniteNumber(variante) ||
+    (estilo !== null && typeof estilo !== 'string') || !isFiniteNumber(estacionamientos) ||
+    typeof ampliacion !== 'boolean' || !isFiniteNumber(factor_escala) || factor_escala <= 0 ||
+    !Array.isArray(advertencias) || !advertencias.every((a) => typeof a === 'string') ||
+    !totales.every((campo) => isFiniteNumber(balance[campo]))
+  ) {
+    throw invalidResponse();
+  }
+  const orientacion = terreno.orientacion;
+  return {
+    terreno: {
+      frente: terreno.frente as number,
+      fondo: terreno.fondo as number,
+      retiro: terreno.retiro as number,
+      orientacion: typeof orientacion === 'string' ? orientacion : null,
+      area_total: terreno.area_total as number,
+      area_construible_planta: terreno.area_construible_planta as number,
+      area_construible_total: terreno.area_construible_total as number,
+      origen_x: terreno.origen_x as number,
+      origen_y: terreno.origen_y as number,
+      ancho_construible: terreno.ancho_construible as number,
+      fondo_construible: terreno.fondo_construible as number,
+    },
+    numero_plantas,
+    variante,
+    estilo,
+    estacionamientos,
+    ampliacion,
+    zona_ampliacion: parseAmpliacion(value.zona_ampliacion ?? null),
+    estacionamientos_geom: parseArray(value.estacionamientos_geom, parseEstacionamiento),
+    espacios: parseArray(value.espacios, parseGeometriaEspacio),
+    puertas: parseArray(value.puertas, parsePuerta),
+    ventanas: parseArray(value.ventanas, parseAbertura),
+    factor_escala,
+    advertencias: advertencias as string[],
+    balance_areas: {
+      total_solicitada: balance.total_solicitada as number,
+      total_obtenida: balance.total_obtenida as number,
+      total_circulacion: balance.total_circulacion as number,
+      total_construida: balance.total_construida as number,
+      diferencia_total: balance.diferencia_total as number,
+      detalle: parseArray(balance.detalle, (item) => {
+        if (!isRecord(item)) throw invalidResponse();
+        const { id, nombre, zona, planta, area_solicitada, area_obtenida, diferencia } = item;
+        if (
+          !isNonEmptyString(id) || !isNonEmptyString(nombre) || !isZonaGeometria(zona) || !isPlanta(planta) ||
+          !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida) || !isFiniteNumber(diferencia)
+        ) {
+          throw invalidResponse();
+        }
+        return { id, nombre, zona, planta, area_solicitada, area_obtenida, diferencia };
+      }),
+    },
+  };
+}
+
+function parseVersion(value: unknown): VersionLayout {
+  if (!isRecord(value)) throw invalidResponse();
+  const {
+    version_id, propuesta_id, numero, codigo_version, estado, es_activa, area_solicitada, area_obtenida,
+    fecha_generacion,
+  } = value;
+  if (
+    !isNonEmptyString(version_id) || !isNonEmptyString(propuesta_id) ||
+    typeof numero !== 'number' || !Number.isInteger(numero) || numero < 1 ||
+    !isNonEmptyString(codigo_version) ||
+    (estado !== 'BORRADOR' && estado !== 'ACEPTADA' && estado !== 'OBSOLETA') ||
+    typeof es_activa !== 'boolean' ||
+    !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida) || !isNonEmptyString(fecha_generacion)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    version_id, propuesta_id, numero, codigo_version, estado, es_activa, area_solicitada, area_obtenida,
+    geometria: parseGeometria(value.geometria), fecha_generacion,
+  };
+}
+
+function parsePropuestaRegistro(value: unknown): Propuesta {
+  if (!isRecord(value)) throw invalidResponse();
+  const { propuesta_id, proyecto_id, estado, fecha_creacion } = value;
+  if (
+    !isNonEmptyString(propuesta_id) || !isNonEmptyString(proyecto_id) ||
+    !isNonEmptyString(estado) || !isNonEmptyString(fecha_creacion)
+  ) {
+    throw invalidResponse();
+  }
+  return { propuesta_id, proyecto_id, estado, fecha_creacion };
+}
+
+function propuestaPath(proyectoId: string): string {
+  return `${projectPath(proyectoId)}/propuesta`;
+}
+
+/** The proposal, its version history (newest first), the active version and what is pending. */
+export async function getPropuesta(proyectoId: string): Promise<PropuestaResponse> {
+  const body = okBody(await requestJson('GET', propuestaPath(proyectoId)));
+  const { pendientes } = body;
+  if (!Array.isArray(pendientes) || !pendientes.every((p) => typeof p === 'string')) {
+    throw invalidResponse();
+  }
+  return {
+    ok: true,
+    propuesta: body.propuesta === null ? null : parsePropuestaRegistro(body.propuesta),
+    versiones: parseArray(body.versiones, parseVersion),
+    version_activa: body.version_activa === null ? null : parseVersion(body.version_activa),
+    pendientes: pendientes as string[],
+  };
+}
+
+/**
+ * Generate the next version from the stored project data. Missing prerequisites
+ * fail with HTTP 400 (`detalles.pendientes`); overoccupation with HTTP 422.
+ */
+export async function generatePropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
+  const body = okBody(await requestJson('POST', `${propuestaPath(proyectoId)}/generar`));
+  if (typeof body.mensaje !== 'string') throw invalidResponse();
+  return {
+    ok: true,
+    mensaje: body.mensaje,
+    propuesta: parsePropuestaRegistro(body.propuesta),
+    version: parseVersion(body.version),
+    versiones: parseArray(body.versiones, parseVersion),
+  };
 }
