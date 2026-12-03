@@ -11,11 +11,17 @@ import type {
   EspacioRequerido,
   EspaciosResponse,
   EspacioZona,
+  GenerarPropuestaResult,
   LoginInput,
   Orientacion,
   PreferenciasVivienda,
   PreferenciasViviendaInput,
   PreferenciasViviendaResponse,
+  PropuestaBalanceItem,
+  PropuestaElemento,
+  PropuestaLayout,
+  PropuestasResponse,
+  PropuestaVersionResumen,
   RegistrationInput,
   SaveTerrenoResult,
   Terreno,
@@ -442,4 +448,154 @@ export async function savePreferenciasVivienda(
   input: PreferenciasViviendaInput,
 ): Promise<PreferenciasViviendaResponse> {
   return parsePreferenciasResponse(await requestJson('PUT', `${projectPath(proyectoId)}/preferencias`, input));
+}
+
+// Conceptual 2D proposals (US-05)
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isPlanta(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 3;
+}
+
+function parseZonaOpcional(value: unknown): EspacioZona | null {
+  if (value === null) return null;
+  if (!isEspacioZona(value)) throw invalidResponse();
+  return value;
+}
+
+function parseElemento(value: unknown): PropuestaElemento {
+  if (!isRecord(value)) throw invalidResponse();
+  const {
+    elemento_id, categoria, espacio_id, nombre, tipo, zona, planta, x, y, ancho, alto,
+    area_solicitada, area_obtenida,
+  } = value;
+  if (
+    !isNonEmptyString(elemento_id) ||
+    (categoria !== 'RECINTO' && categoria !== 'CIRCULACION' && categoria !== 'ESCALERA') ||
+    (espacio_id !== null && !isNonEmptyString(espacio_id)) ||
+    !isNonEmptyString(nombre) || !isNonEmptyString(tipo) || !isPlanta(planta) ||
+    !isFiniteNumber(x) || !isFiniteNumber(y) ||
+    !isFiniteNumber(ancho) || ancho <= 0 || !isFiniteNumber(alto) || alto <= 0 ||
+    (area_solicitada !== null && !isFiniteNumber(area_solicitada)) ||
+    !isFiniteNumber(area_obtenida)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    elemento_id, categoria, espacio_id, nombre, tipo, zona: parseZonaOpcional(zona), planta,
+    x, y, ancho, alto, area_solicitada, area_obtenida,
+  };
+}
+
+function parseVersionResumen(value: unknown): PropuestaVersionResumen {
+  if (!isRecord(value)) throw invalidResponse();
+  const {
+    version_id, etiqueta, version_mayor, version_menor, estado, origen, fecha_generacion,
+    area_solicitada, area_obtenida,
+  } = value;
+  if (
+    !isNonEmptyString(version_id) || !isNonEmptyString(etiqueta) ||
+    typeof version_mayor !== 'number' || !Number.isInteger(version_mayor) || version_mayor < 1 ||
+    typeof version_menor !== 'number' || !Number.isInteger(version_menor) || version_menor < 0 ||
+    (estado !== 'BORRADOR' && estado !== 'ACEPTADA' && estado !== 'OBSOLETA') ||
+    (origen !== 'GENERADA' && origen !== 'EDITADA') ||
+    !isNonEmptyString(fecha_generacion) ||
+    !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    version_id, etiqueta, version_mayor, version_menor, estado, origen, fecha_generacion,
+    area_solicitada, area_obtenida,
+  };
+}
+
+function parseBalanceItem(value: unknown): PropuestaBalanceItem {
+  if (!isRecord(value)) throw invalidResponse();
+  const { espacio_id, tipo, zona, cantidad, area_solicitada, area_obtenida, diferencia } = value;
+  if (
+    (espacio_id !== null && !isNonEmptyString(espacio_id)) || !isNonEmptyString(tipo) ||
+    typeof cantidad !== 'number' || !Number.isInteger(cantidad) || cantidad < 1 ||
+    !isFiniteNumber(area_solicitada) || !isFiniteNumber(area_obtenida) || !isFiniteNumber(diferencia)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    espacio_id, tipo, zona: parseZonaOpcional(zona), cantidad, area_solicitada, area_obtenida, diferencia,
+  };
+}
+
+function parsePropuesta(value: unknown): PropuestaLayout {
+  if (!isRecord(value)) throw invalidResponse();
+  const resumen = parseVersionResumen(value);
+  const {
+    proyecto_id, terreno, numero_plantas, factor_escala, area_circulacion, advertencia, elementos, balance,
+  } = value;
+  if (
+    !isNonEmptyString(proyecto_id) || !isRecord(terreno) || !isPlanta(numero_plantas) ||
+    !isFiniteNumber(factor_escala) || factor_escala <= 0 || factor_escala > 1 ||
+    !isFiniteNumber(area_circulacion) ||
+    (advertencia !== null && typeof advertencia !== 'string') ||
+    !Array.isArray(elementos) || !Array.isArray(balance)
+  ) {
+    throw invalidResponse();
+  }
+  const { frente, fondo, retiro, ancho_construible, fondo_construible } = terreno;
+  if (
+    !isFiniteNumber(frente) || frente <= 0 || !isFiniteNumber(fondo) || fondo <= 0 ||
+    !isFiniteNumber(retiro) || retiro < 0 ||
+    !isFiniteNumber(ancho_construible) || !isFiniteNumber(fondo_construible)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    ...resumen,
+    proyecto_id,
+    terreno: { frente, fondo, retiro, ancho_construible, fondo_construible },
+    numero_plantas,
+    factor_escala,
+    area_circulacion,
+    advertencia,
+    elementos: elementos.map(parseElemento),
+    balance: balance.map(parseBalanceItem),
+  };
+}
+
+function parseVersiones(value: unknown): PropuestaVersionResumen[] {
+  if (!Array.isArray(value)) throw invalidResponse();
+  return value.map(parseVersionResumen);
+}
+
+function propuestasPath(proyectoId: string, versionId?: string): string {
+  const path = `${projectPath(proyectoId)}/propuestas`;
+  return versionId ? `${path}/${encodeURIComponent(versionId)}` : path;
+}
+
+export async function getPropuestas(proyectoId: string): Promise<PropuestasResponse> {
+  const body = okBody(await requestJson('GET', propuestasPath(proyectoId)));
+  const { pendientes } = body;
+  if (!isRecord(pendientes) || !Object.values(pendientes).every((mensaje) => typeof mensaje === 'string')) {
+    throw invalidResponse();
+  }
+  return {
+    pendientes: pendientes as Record<string, string>,
+    versiones: parseVersiones(body.versiones),
+    propuesta: body.propuesta === null ? null : parsePropuesta(body.propuesta),
+  };
+}
+
+export async function generarPropuesta(proyectoId: string): Promise<GenerarPropuestaResult> {
+  const body = okBody(await requestJson('POST', propuestasPath(proyectoId)));
+  return { propuesta: parsePropuesta(body.propuesta), versiones: parseVersiones(body.versiones) };
+}
+
+export async function getPropuestaVersion(proyectoId: string, versionId: string): Promise<PropuestaLayout> {
+  return parsePropuesta(okBody(await requestJson('GET', propuestasPath(proyectoId, versionId))).propuesta);
 }

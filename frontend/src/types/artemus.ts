@@ -125,3 +125,81 @@ export interface PreferenciasViviendaResponse {
   estilos: string[];
   espacios: EspacioRequerido[];
 }
+
+// Conceptual 2D proposal (US-05). Lengths are meters; y = 0 is the street.
+
+export type ElementoCategoria = 'RECINTO' | 'CIRCULACION' | 'ESCALERA';
+export type EstadoVersion = 'BORRADOR' | 'ACEPTADA' | 'OBSOLETA';
+export type OrigenVersion = 'GENERADA' | 'EDITADA';
+
+export interface PropuestaElemento {
+  elemento_id: string;
+  categoria: ElementoCategoria;
+  espacio_id: string | null;
+  nombre: string;
+  tipo: string;
+  zona: EspacioZona | null;
+  planta: number;
+  x: number;
+  y: number;
+  ancho: number;
+  alto: number;
+  area_solicitada: number | null;
+  area_obtenida: number;
+}
+
+export interface PropuestaVersionResumen {
+  version_id: string;
+  etiqueta: string;
+  version_mayor: number;
+  version_menor: number;
+  estado: EstadoVersion;
+  origen: OrigenVersion;
+  fecha_generacion: string;
+  area_solicitada: number;
+  area_obtenida: number;
+}
+
+/** Requested vs obtained area for one required space. */
+export interface PropuestaBalanceItem {
+  espacio_id: string | null;
+  tipo: string;
+  zona: EspacioZona | null;
+  cantidad: number;
+  area_solicitada: number;
+  area_obtenida: number;
+  diferencia: number;
+}
+
+/** The plot as it was when the version was generated. */
+export interface PropuestaTerreno {
+  frente: number;
+  fondo: number;
+  retiro: number;
+  ancho_construible: number;
+  fondo_construible: number;
+}
+
+export interface PropuestaLayout extends PropuestaVersionResumen {
+  proyecto_id: string;
+  terreno: PropuestaTerreno;
+  numero_plantas: number;
+  factor_escala: number;
+  area_circulacion: number;
+  advertencia: string | null;
+  elementos: PropuestaElemento[];
+  balance: PropuestaBalanceItem[];
+}
+
+/** GET /api/proyectos/<id>/propuestas: pending prerequisites, versions and the latest layout. */
+export interface PropuestasResponse {
+  pendientes: Record<string, string>;
+  versiones: PropuestaVersionResumen[];
+  propuesta: PropuestaLayout | null;
+}
+
+/** POST /api/proyectos/<id>/propuestas. */
+export interface GenerarPropuestaResult {
+  propuesta: PropuestaLayout;
+  versiones: PropuestaVersionResumen[];
+}
