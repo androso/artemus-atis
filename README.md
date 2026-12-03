@@ -66,7 +66,7 @@ La propuesta se genera con los datos guardados del proyecto: terreno, espacios y
 | Método y ruta | Resultado |
 |---|---|
 | `GET /api/proyectos/<id>/propuesta` | Devuelve la `propuesta` (o `null`), todas las `versiones` (la más reciente primero, cada una con su `geometria` y `es_activa`), la `version_activa` y los `pendientes`. |
-| `POST /api/proyectos/<id>/propuesta/generar` | Genera la siguiente versión (`v1.0`, `v2.0`, …) y responde 201. Solo para el propietario. |
+| `POST /api/proyectos/<id>/propuesta/generar` | Genera la siguiente versión mayor (`v1.0`, `v2.0`, …) y responde 201. Solo para el propietario. |
 
 Reglas de la generación (`src/controllers/propuesta_controller.py`). Todo ocurre en una sola transacción: si una regla falla, se hace rollback y no queda escrita ninguna propuesta, versión ni cambio de estado.
 
@@ -83,7 +83,7 @@ Cómo se distribuye cada planta (`src/controllers/layout_engine.py`, funciones p
 - Se generan todas las plantas de `1` a `numero_plantas`. Cada recinto va en su `planta_preferida` (la distribución por niveles de US-04). Una planta sin recintos conserva la escalera y un descanso. Si hay más de una planta, la escalera ocupa las mismas coordenadas en todas.
 - Los recintos se ordenan en filas por zona desde la calle. Un vestíbulo recorre un costado y los pasillos separan las filas, así que cada fila da a un pasillo.
 - Para cada planta el motor prueba varios planes: filas por zona, una fila por zona o pocas filas compactas, con y sin pasillos. Se queda con el plan válido que conserva más área: todos los recintos miden al menos 0,9 m de lado y tienen acceso. Si ningún plan es válido, la API responde 422. Un recinto que sola sería una franja angosta se apila con otro de su fila, como un baño en suite.
-- Cada regeneración usa la siguiente variante (`variante = número de versión − 1`): alterna el orden de las zonas servicio/privada y el lado del vestíbulo, así que dos versiones con los mismos datos no son iguales.
+- Cada regeneración usa la siguiente variante (`variante = versión mayor − 1`; las ediciones y restauraciones no cuentan): alterna el orden de las zonas servicio/privada y el lado del vestíbulo, así que dos versiones con los mismos datos no son iguales.
 - Los `estacionamientos` de las preferencias se ubican en planta baja (frente a la vivienda o en una columna lateral, la opción que reduzca menos los recintos), salvo que ya exista una Cochera entre los espacios.
 - Con `ampliacion`, `zona_ampliacion` reserva la franja libre más grande de la planta baja; si no queda espacio, se agrega una advertencia.
 - Si el área solicitada cabe en el área construible pero no queda lugar para pasillos, todos los recintos de la planta se reducen en la misma proporción y una advertencia lo indica (`factor_escala`). Si tendrían que quedar por debajo del 25 % de su área, la API responde 422.
@@ -93,6 +93,34 @@ Cómo se distribuye cada planta (`src/controllers/layout_engine.py`, funciones p
 - `balance_areas` compara el área solicitada con la obtenida de cada recinto y suma la circulación.
 
 El frontend convierte una versión al formato de plano de SpacePlanner 2D con `artemusVersionToSpacePlan` (`frontend/src/utils/artemusToPlan.ts`, tipos en `frontend/src/types/plan.ts`): centímetros, una `Floor` por planta, muros compartidos sin duplicar y puertas, vanos (`passthrough`) y ventanas alojados en su muro. La pestaña Propuesta 2D lo descarga en JSON con **Exportar a SpacePlanner 2D**, hasta que el editor (US-12) esté en `main`.
+
+### Editar, regenerar, restaurar y comparar versiones (US-06)
+
+Cada acción crea una versión nueva en `BORRADOR` y no modifica ni borra el historial. Los borradores anteriores pasan a `OBSOLETA`; una versión `ACEPTADA` no cambia.
+
+| Método y ruta | Resultado |
+|---|---|
+| `POST /api/proyectos/<id>/propuesta/regenerar` | Genera otra alternativa: la siguiente versión mayor (`v2.0`, `v3.0`, …), con la siguiente variante. 201. Solo para el propietario; 422 si aún no hay propuesta. |
+| `POST /api/proyectos/<id>/versiones/<vid>/editar` | Cuerpo `{"espacios": [{"id", "x", "y", "ancho", "alto", "planta"}]}` con los recintos movidos o redimensionados. Guarda una versión menor (`v1.1`, `v1.2`, …) y responde 201. Solo para el propietario. |
+| `POST /api/proyectos/<id>/versiones/<vid>/restaurar` | Copia esa versión como nueva versión de trabajo, una versión menor de su versión mayor, y responde 201. Solo para el propietario; 422 si la versión ya es el borrador de trabajo. |
+| `GET /api/proyectos/<id>/propuesta/comparar?v1=<vid>&v2=<vid>` | `comparacion`: por recinto, `area_v1`, `area_v2`, `delta_area` y `desplazamiento_m` (distancia entre centros), más `diferencia_area_total` y un `resumen`. |
+
+Reglas de la edición (`PropuestaController.editar_layout` y `aplicar_edicion` en `layout_engine.py`):
+
+- Una versión `ACEPTADA` es de solo lectura (422). Para cambiarla, restáurela y edite la copia.
+- Solo se mueven y redimensionan recintos. El vestíbulo, los pasillos y la escalera quedan fijos (`CIRCULACION_FIJA`), porque la escalera coincide en todas las plantas.
+- La edición se valida igual que una distribución generada: dentro de los retiros y del rectángulo construible (`FUERA_DE_LIMITES`), sin solaparse con otro recinto ni con un estacionamiento (`SOLAPE`), con un lado mínimo de 0,9 m (`DIMENSION_INVALIDA`) y con acceso desde la puerta principal a todos los espacios (`SIN_ACCESO`). Si algo falla, responde 422 con `detalles.conflictos` y no guarda nada. Los datos mal formados (un `id` que no es de la versión, medidas que no son números, una planta inexistente) responden 400.
+- Si la edición es válida, se recalculan las puertas, las ventanas, la reserva de ampliación y el balance de áreas. La geometría guarda `editado_manualmente` y `version_origen` (por ejemplo `"v1.0"`); una restauración guarda `restaurada_desde`.
+- `numero` sigue siendo secuencial. El código `vM.m` sale de `version_mayor` y `version_menor`, que se guardan en la geometría. Las versiones anteriores a US-06 no los tienen y se muestran como `v<numero>.0`.
+
+En la pestaña Propuesta 2D:
+- **Regenerar alternativa** crea la siguiente versión mayor.
+- **Editar distribución** activa el modo edición del canvas. Un recinto se arrastra para moverlo y se arrastra su esquina superior derecha para cambiar su tamaño, en pasos de 5 cm. Un borde a menos de 15 cm de otro se pega a él. Con el teclado, las flechas mueven el recinto y Mayús + flechas cambian su tamaño. Las medidas también se escriben en la barra de edición.
+- Los recintos que chocan o se salen del terreno se pintan en rojo, la barra se pone roja con la lista de conflictos y el guardado queda bloqueado. Los conflictos que devuelve el servidor, como un recinto sin acceso, se marcan igual.
+- El **historial** lista cada versión con su estado y su origen (generada, editada o restaurada), con las acciones **Abrir 2D** y **Restaurar**.
+- El **comparador** muestra la tabla de diferencias entre dos versiones.
+
+`spacePlanToArtemusSpaces(plan, baseVersion)` convierte un plano editado en SpacePlanner de vuelta a espacios en metros. Conserva `id`, `zona`, `tipo` y `area_solicitada`. Queda listo para el botón "Guardar versión en Artemus" del editor de US-12, que se conecta cuando ese editor esté en `main`.
 
 ### Agregar tablas a la base de datos
 
