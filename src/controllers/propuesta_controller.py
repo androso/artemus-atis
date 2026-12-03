@@ -16,7 +16,14 @@ from src.models.version_layout_dao import VersionLayoutDAO
 
 from .espacio_controller import EspacioController
 from .exceptions import ErrorNegocio, ErrorValidacion
-from .layout_engine import LayoutImposible, _sin_acentos, es_bano, generar_geometria_2d, validar_geometria
+from .layout_engine import (
+    LayoutImposible,
+    _sin_acentos,
+    es_bano,
+    generar_geometria_2d,
+    validar_accesos,
+    validar_geometria,
+)
 from .proyecto_controller import ProyectoController
 from .terreno_controller import TerrenoController
 
@@ -156,12 +163,15 @@ class PropuestaController:
             except LayoutImposible as exc:
                 raise ErrorNegocio(str(exc)) from exc
 
+            # Mandatory checks before storing: inside the setbacks, no overlaps, usable
+            # room sizes, and every space reachable from the main door.
             conflictos = validar_geometria(
                 geometria["espacios"], terreno["frente"], terreno["fondo"], terreno["retiro"]
-            )
+            ) + validar_accesos(geometria["espacios"], geometria["puertas"])
             if conflictos:
                 raise ErrorNegocio(
-                    "No se pudo ubicar la distribución sin conflictos dentro de los límites del terreno.",
+                    "La distribución generada no es válida: "
+                    + " ".join(conflicto["mensaje"] for conflicto in conflictos),
                     detalles={"conflictos": conflictos},
                 )
 
