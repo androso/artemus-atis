@@ -126,6 +126,38 @@ export interface PreferenciasViviendaResponse {
   espacios: EspacioRequerido[];
 }
 
+export type ResumenNivel = 'warning' | 'error';
+export type ResumenSeccion = 'terreno' | 'espacios' | 'preferencias';
+
+export interface ResumenAlerta {
+  nivel: ResumenNivel;
+  seccion: ResumenSeccion;
+  mensaje: string;
+}
+
+export interface ResumenTotales {
+  total_espacios: number;
+  area_solicitada: number;
+  area_construible_planta: number | null;
+  area_construible_total: number | null;
+  porcentaje_ocupacion: number | null;
+}
+
+export interface ResumenProyecto {
+  proyecto: ArtemusProject;
+  terreno: Terreno | null;
+  espacios: EspacioRequerido[];
+  preferencias: PreferenciasVivienda | null;
+  totales: ResumenTotales;
+  alertas: ResumenAlerta[];
+  listo_para_generar: boolean;
+  enlaces_edicion: {
+    terreno: 'terreno';
+    espacios: 'espacios';
+    preferencias: 'preferencias';
+  };
+}
+
 // Conceptual 2D proposal (US-05). Lengths are meters; y = 0 is the street.
 
 export type EstadoVersion = 'BORRADOR' | 'ACEPTADA' | 'OBSOLETA';

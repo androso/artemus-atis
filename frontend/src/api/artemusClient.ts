@@ -29,6 +29,11 @@ import type {
   Propuesta,
   PropuestaResponse,
   RegistrationInput,
+  ResumenAlerta,
+  ResumenNivel,
+  ResumenProyecto,
+  ResumenSeccion,
+  ResumenTotales,
   SaveTerrenoResult,
   Terreno,
   TerrenoConsulta,
@@ -467,6 +472,95 @@ export async function savePreferenciasVivienda(
   input: PreferenciasViviendaInput,
 ): Promise<PreferenciasViviendaResponse> {
   return parsePreferenciasResponse(await requestJson('PUT', `${projectPath(proyectoId)}/preferencias`, input));
+}
+
+function isResumenNivel(value: unknown): value is ResumenNivel {
+  return value === 'warning' || value === 'error';
+}
+
+function isResumenSeccion(value: unknown): value is ResumenSeccion {
+  return value === 'terreno' || value === 'espacios' || value === 'preferencias';
+}
+
+function parseResumenAlerta(value: unknown): ResumenAlerta {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const { nivel, seccion, mensaje } = value;
+  if (!isResumenNivel(nivel) || !isResumenSeccion(seccion) || typeof mensaje !== 'string' || mensaje.trim() === '') {
+    throw invalidResponse();
+  }
+  return { nivel, seccion, mensaje };
+}
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function parseResumenTotales(value: unknown): ResumenTotales {
+  if (!isRecord(value)) {
+    throw invalidResponse();
+  }
+  const {
+    total_espacios,
+    area_solicitada,
+    area_construible_planta,
+    area_construible_total,
+    porcentaje_ocupacion,
+  } = value;
+  if (
+    typeof total_espacios !== 'number' || !Number.isInteger(total_espacios) || total_espacios < 0 ||
+    typeof area_solicitada !== 'number' || !Number.isFinite(area_solicitada) || area_solicitada < 0 ||
+    !isNullableFiniteNumber(area_construible_planta) ||
+    !isNullableFiniteNumber(area_construible_total) ||
+    !isNullableFiniteNumber(porcentaje_ocupacion)
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    total_espacios,
+    area_solicitada,
+    area_construible_planta,
+    area_construible_total,
+    porcentaje_ocupacion,
+  };
+}
+
+function parseResumenProyecto(value: unknown): ResumenProyecto {
+  const body = okBody(value);
+  const {
+    proyecto,
+    terreno,
+    espacios,
+    preferencias,
+    totales,
+    alertas,
+    listo_para_generar,
+    enlaces_edicion,
+  } = body;
+  if (
+    !Array.isArray(espacios) || !Array.isArray(alertas) ||
+    typeof listo_para_generar !== 'boolean' || !isRecord(enlaces_edicion) ||
+    enlaces_edicion.terreno !== 'terreno' ||
+    enlaces_edicion.espacios !== 'espacios' ||
+    enlaces_edicion.preferencias !== 'preferencias'
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    proyecto: parseProject(proyecto),
+    terreno: terreno === null ? null : parseTerreno(terreno),
+    espacios: espacios.map(parseEspacio),
+    preferencias: preferencias === null ? null : parsePreferencias(preferencias),
+    totales: parseResumenTotales(totales),
+    alertas: alertas.map(parseResumenAlerta),
+    listo_para_generar,
+    enlaces_edicion: { terreno: 'terreno', espacios: 'espacios', preferencias: 'preferencias' },
+  };
+}
+
+export async function getResumen(proyectoId: string): Promise<ResumenProyecto> {
+  return parseResumenProyecto(await requestJson('GET', `${projectPath(proyectoId)}/resumen`));
 }
 
 // Conceptual 2D proposals (US-05)
