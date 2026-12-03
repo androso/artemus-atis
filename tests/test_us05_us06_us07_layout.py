@@ -1,0 +1,717 @@
+"""Coverage for US-05: the 2D layout engine, the proposal rules and the HTTP API."""
+
+from __future__ import annotations
+
+import http.client
+import itertools
+import json
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from http.cookies import SimpleCookie
+from pathlib import Path
+from typing import Any
+
+from src.bootstrap import PROYECTO_DEMO, crear_aplicacion, poblar_datos_demo
+from src.controllers.layout_engine import (
+    LayoutImposible,
+    calcular_balance_areas,
+    es_bano,
+    generar_geometria_2d,
+    rectangulo_construible,
+    validar_geometria,
+)
+from src.controllers.propuesta_controller import es_dormitorio
+from src.controllers.terreno_controller import TerrenoController
+from src.models.usuario_dao import UsuarioDAO
+from src.views.web_server import create_server
+
+
+AUTH_COOKIE = "artemus_session"
+PASSWORD = "Artemus2026!"
+TOL = 0.011  # one centimeter of rounding, plus float noise
+
+TERRENO_BASE = {"frente": 10.0, "fondo": 20.0, "area_total": 200.0, "orientacion": "NORTE", "retiro": 1.0}
+PREFERENCIAS_BASE = {"estilo": "Moderno", "numero_plantas": 1, "estacionamientos": 0, "ampliacion": False}
+
+
+def _espacio(i: int, tipo: str, zona: str, cantidad: int, area: float, planta: int = 1) -> dict[str, Any]:
+    return {
+        "espacio_id": f"e{i}",
+        "tipo": tipo,
+        "zona": zona,
+        "cantidad": cantidad,
+        "area_deseada": area,
+        "planta_preferida": planta,
+    }
+
+
+ESPACIOS_CASA = [
+    _espacio(1, "Sala", "social", 1, 18),
+    _espacio(2, "Comedor", "social", 1, 14),
+    _espacio(3, "Cocina", "servicio", 1, 11),
+    _espacio(4, "Baño Completo", "servicio", 2, 5),
+    _espacio(5, "Lavandería", "servicio", 1, 3),
+    _espacio(6, "Dormitorio Principal", "privada", 1, 16),
+    _espacio(7, "Dormitorio Secundario", "privada", 2, 12),
+]
+
+
+def _preferencias(**cambios: Any) -> dict[str, Any]:
+    return {**PREFERENCIAS_BASE, **cambios}
+
+
+def _solapan(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return (
+        min(a["x"] + a["ancho"], b["x"] + b["ancho"]) - max(a["x"], b["x"]) > TOL
+        and min(a["y"] + a["alto"], b["y"] + b["alto"]) - max(a["y"], b["y"]) > TOL
+    )
+
+
+def _contiguos(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """True when the rectangles share a stretch of edge (not just a corner)."""
+    traslape_x = min(a["x"] + a["ancho"], b["x"] + b["ancho"]) - max(a["x"], b["x"])
+    traslape_y = min(a["y"] + a["alto"], b["y"] + b["alto"]) - max(a["y"], b["y"])
+    return (abs(traslape_x) <= TOL and traslape_y > TOL) or (abs(traslape_y) <= TOL and traslape_x > TOL)
+
+
+def _sobre_borde(abertura: dict[str, Any], rect: dict[str, Any]) -> bool:
+    """True when a door or window lies on one edge of ``rect``."""
+    x, y, ancho = abertura["x"], abertura["y"], abertura["ancho"]
+    if abertura["orientacion"] == "horizontal":
+        en_linea = abs(y - rect["y"]) <= TOL or abs(y - (rect["y"] + rect["alto"])) <= TOL
+        return en_linea and rect["x"] - TOL <= x and x + ancho <= rect["x"] + rect["ancho"] + TOL
+    en_linea = abs(x - rect["x"]) <= TOL or abs(x - (rect["x"] + rect["ancho"])) <= TOL
+    return en_linea and rect["y"] - TOL <= y and y + ancho <= rect["y"] + rect["alto"] + TOL
+
+
+class TestMotorGeometria(unittest.TestCase):
+    """The pure engine: no overlaps, inside the setbacks, connected and with openings."""
+
+    def _verificar(self, terreno: dict[str, Any], geometria: dict[str, Any]) -> None:
+        construible = rectangulo_construible(
+            terreno["frente"], terreno["fondo"], terreno["area_total"], terreno["retiro"]
+        )
+        x_min, y_min = construible["origen_x"], construible["origen_y"]
+        x_max, y_max = x_min + construible["ancho"], y_min + construible["fondo"]
+        self.assertGreaterEqual(x_min, terreno["retiro"] - 1e-9)
+        self.assertLessEqual(x_max, terreno["frente"] - terreno["retiro"] + 1e-9)
+        self.assertLessEqual(y_max, terreno["fondo"] - terreno["retiro"] + 1e-9)
+        self.assertEqual(
+            validar_geometria(geometria["espacios"], terreno["frente"], terreno["fondo"], terreno["retiro"]), []
+        )
+
+        plantas = {e["planta"] for e in geometria["espacios"]}
+        self.assertEqual(plantas, set(range(1, geometria["numero_plantas"] + 1)))
+        for planta in plantas:
+            elementos = [e for e in geometria["espacios"] if e["planta"] == planta]
+            ocupados = elementos + [b for b in geometria["estacionamientos_geom"] if b["planta"] == planta]
+            if geometria["zona_ampliacion"] and planta == 1:
+                ocupados.append(geometria["zona_ampliacion"])
+            for elemento in ocupados:
+                self.assertGreater(elemento["ancho"], 0)
+                self.assertGreater(elemento["alto"], 0)
+                self.assertGreaterEqual(elemento["x"], x_min - 1e-9, elemento)
+                self.assertGreaterEqual(elemento["y"], y_min - 1e-9, elemento)
+                self.assertLessEqual(elemento["x"] + elemento["ancho"], x_max + 1e-6, elemento)
+                self.assertLessEqual(elemento["y"] + elemento["alto"], y_max + 1e-6, elemento)
+            for a, b in itertools.combinations(ocupados, 2):
+                self.assertFalse(_solapan(a, b), f"{a.get('nombre', a.get('etiqueta'))} / {b.get('nombre', b.get('etiqueta'))}")
+
+            circulacion = [e for e in elementos if e["es_circulacion"]]
+            recintos = [e for e in elementos if not e["es_circulacion"]]
+            self.assertTrue(circulacion, "cada planta necesita circulación")
+            conectados = {0}
+            cambio = True
+            while cambio:
+                cambio = False
+                for i, pieza in enumerate(circulacion):
+                    if i not in conectados and any(_contiguos(pieza, circulacion[j]) for j in conectados):
+                        conectados.add(i)
+                        cambio = True
+            self.assertEqual(len(conectados), len(circulacion), "la circulación debe estar conectada")
+            puertas = [p for p in geometria["puertas"] if p["planta"] == planta]
+            for recinto in recintos:
+                self.assertTrue(
+                    any(_sobre_borde(p, recinto) for p in puertas), f"{recinto['nombre']} no tiene puerta"
+                )
+
+    def test_casa_tipica_cabe_con_las_areas_solicitadas(self) -> None:
+        geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias())
+
+        self._verificar(TERRENO_BASE, geometria)
+        self.assertEqual(geometria["factor_escala"], 1.0)
+        self.assertEqual(geometria["advertencias"], [])
+        recintos = [e for e in geometria["espacios"] if not e["es_circulacion"]]
+        self.assertEqual(len(recintos), 9)  # 2 baños y 2 dormitorios secundarios expandidos
+        for recinto in recintos:
+            self.assertAlmostEqual(recinto["area_obtenida"], recinto["area_solicitada"], delta=0.1)
+        nombres = {r["nombre"] for r in recintos}
+        self.assertIn("Dormitorio Secundario 1", nombres)
+        self.assertIn("Dormitorio Secundario 2", nombres)
+        self.assertEqual(geometria["terreno"]["area_construible_planta"], 144.0)
+
+    def test_geometria_valida_en_terrenos_plantas_y_variantes(self) -> None:
+        terrenos = [
+            {"frente": 6, "fondo": 30, "area_total": 180, "retiro": 0.5},
+            {"frente": 25, "fondo": 12, "area_total": 300, "retiro": 2},
+            {"frente": 10, "fondo": 20, "area_total": 100, "retiro": 1},  # irregular: área menor
+            {"frente": 12, "fondo": 18, "area_total": 216, "retiro": 1},
+            {"frente": 40, "fondo": 40, "area_total": 1600, "retiro": 3},
+        ]
+        for terreno, plantas, variante in itertools.product(terrenos, (1, 2, 3), range(4)):
+            espacios = [
+                {**e, "planta_preferida": min(plantas, 1 + i % plantas)} for i, e in enumerate(ESPACIOS_CASA)
+            ]
+            preferencias = _preferencias(numero_plantas=plantas, estacionamientos=1, ampliacion=True)
+            construible_total = TerrenoController.calcular_area_construible(**terreno) * plantas
+            if sum(e["cantidad"] * e["area_deseada"] for e in espacios) > construible_total:
+                continue  # sobreocupación: el controlador la rechaza antes de llamar al motor
+            with self.subTest(terreno=terreno, plantas=plantas, variante=variante):
+                self._verificar(terreno, generar_geometria_2d(terreno, espacios, preferencias, variante))
+
+    def test_plantas_1_y_3_generan_tambien_la_planta_2(self) -> None:
+        espacios = [
+            _espacio(1, "Sala", "social", 1, 18),
+            _espacio(2, "Cocina", "servicio", 1, 10),
+            _espacio(3, "Dormitorio Principal", "privada", 1, 14, planta=3),
+            _espacio(4, "Baño Completo", "servicio", 1, 5, planta=3),
+        ]
+        geometria = generar_geometria_2d(TERRENO_BASE, espacios, _preferencias(numero_plantas=3))
+
+        self._verificar(TERRENO_BASE, geometria)
+        escaleras = [e for e in geometria["espacios"] if e["tipo"] == "Escalera"]
+        self.assertEqual(sorted(e["planta"] for e in escaleras), [1, 2, 3])
+        self.assertEqual(len({(e["x"], e["y"], e["ancho"], e["alto"]) for e in escaleras}), 1)
+        planta_2 = [e for e in geometria["espacios"] if e["planta"] == 2]
+        self.assertTrue(all(e["es_circulacion"] for e in planta_2))
+        self.assertTrue(any("planta 2" in a for a in geometria["advertencias"]))
+
+    def test_privada_en_planta_alta_con_escalera_alineada(self) -> None:
+        espacios = [{**e, "planta_preferida": 2} if e["zona"] == "privada" else e for e in ESPACIOS_CASA]
+        geometria = generar_geometria_2d(TERRENO_BASE, espacios, _preferencias(numero_plantas=2))
+
+        self._verificar(TERRENO_BASE, geometria)
+        self.assertEqual({e["planta"] for e in geometria["espacios"] if e["zona"] == "privada"}, {2})
+        escaleras = [e for e in geometria["espacios"] if e["tipo"] == "Escalera"]
+        self.assertEqual(len({(e["x"], e["y"], e["ancho"], e["alto"]) for e in escaleras}), 1)
+
+    def test_cada_variante_da_una_distribucion_distinta(self) -> None:
+        firmas = set()
+        for variante in range(4):
+            geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias(), variante)
+            firmas.add(tuple(sorted((e["id"], e["x"], e["y"]) for e in geometria["espacios"])))
+        self.assertEqual(len(firmas), 4)
+
+    def test_es_determinista(self) -> None:
+        self.assertEqual(
+            generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias(), 2),
+            generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias(), 6),
+        )
+
+    def test_estacionamientos_de_las_preferencias(self) -> None:
+        terreno = {"frente": 12, "fondo": 25, "area_total": 300, "retiro": 1, "orientacion": "SUR"}
+        geometria = generar_geometria_2d(terreno, ESPACIOS_CASA, _preferencias(estacionamientos=2))
+
+        self._verificar(terreno, geometria)
+        bahias = geometria["estacionamientos_geom"]
+        self.assertEqual(len(bahias), 2)
+        for bahia in bahias:
+            self.assertEqual(bahia["planta"], 1)
+            self.assertEqual({bahia["ancho"], bahia["alto"]}, {2.5, 5.0})
+
+    def test_sin_bahias_si_ya_hay_una_cochera(self) -> None:
+        espacios = ESPACIOS_CASA + [_espacio(8, "Cochera", "servicio", 1, 15)]
+        terreno = {"frente": 12, "fondo": 25, "area_total": 300, "retiro": 1, "orientacion": "SUR"}
+        geometria = generar_geometria_2d(terreno, espacios, _preferencias(estacionamientos=2))
+
+        self.assertEqual(geometria["estacionamientos_geom"], [])
+
+    def test_ampliacion_reserva_espacio_libre(self) -> None:
+        terreno = {"frente": 12, "fondo": 25, "area_total": 300, "retiro": 1, "orientacion": "SUR"}
+        con = generar_geometria_2d(terreno, ESPACIOS_CASA, _preferencias(ampliacion=True))
+        sin = generar_geometria_2d(terreno, ESPACIOS_CASA, _preferencias(ampliacion=False))
+
+        self._verificar(terreno, con)
+        zona = con["zona_ampliacion"]
+        self.assertIsNotNone(zona)
+        self.assertGreaterEqual(zona["area"], 6.0)
+        self.assertIsNone(sin["zona_ampliacion"])
+
+    def test_ampliacion_sin_espacio_libre_advierte(self) -> None:
+        terreno = {"frente": 8, "fondo": 14, "area_total": 112, "retiro": 1, "orientacion": "SUR"}
+        geometria = generar_geometria_2d(terreno, ESPACIOS_CASA, _preferencias(ampliacion=True))
+
+        self.assertIsNone(geometria["zona_ampliacion"])
+        self.assertTrue(any("ampliación" in a for a in geometria["advertencias"]))
+
+    def test_puertas_y_ventanas(self) -> None:
+        geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias())
+        construible = rectangulo_construible(10, 20, 200, 1)
+
+        principales = [p for p in geometria["puertas"] if p["principal"]]
+        self.assertEqual(len(principales), 1)
+        self.assertEqual(principales[0]["planta"], 1)
+        self.assertEqual(principales[0]["orientacion"], "horizontal")
+        self.assertAlmostEqual(principales[0]["y"], construible["origen_y"], delta=TOL)
+        self.assertTrue(geometria["ventanas"])
+
+        def dentro(x: float, y: float, rect: dict[str, Any]) -> bool:
+            return rect["x"] < x < rect["x"] + rect["ancho"] and rect["y"] < y < rect["y"] + rect["alto"]
+
+        for ventana in geometria["ventanas"]:
+            self.assertIn(ventana["orientacion"], ("horizontal", "vertical"))
+            elementos = [e for e in geometria["espacios"] if e["planta"] == ventana["planta"]]
+            if ventana["orientacion"] == "horizontal":
+                medio = ventana["x"] + ventana["ancho"] / 2
+                lados = [(medio, ventana["y"] - 0.05), (medio, ventana["y"] + 0.05)]
+            else:
+                medio = ventana["y"] + ventana["ancho"] / 2
+                lados = [(ventana["x"] - 0.05, medio), (ventana["x"] + 0.05, medio)]
+            ocupados = [[e for e in elementos if dentro(x, y, e)] for x, y in lados]
+            # Windows only go on outer walls: a room on one side, nothing on the other.
+            self.assertEqual(sorted(len(o) for o in ocupados), [0, 1], ventana)
+            recinto = next(o[0] for o in ocupados if o)
+            self.assertFalse(recinto["es_circulacion"], ventana)
+
+    def test_reduce_un_poco_si_los_pasillos_no_dejan_espacio(self) -> None:
+        terreno = {"frente": 8, "fondo": 12, "area_total": 96, "retiro": 1}
+        espacios = [
+            _espacio(1, "Sala", "social", 1, 14),
+            _espacio(2, "Cocina", "servicio", 1, 8),
+            _espacio(3, "Baño Completo", "servicio", 1, 4),
+            _espacio(4, "Dormitorio Principal", "privada", 1, 12),
+            _espacio(5, "Dormitorio Secundario", "privada", 1, 9),
+        ]
+        geometria = generar_geometria_2d(terreno, espacios, _preferencias())
+
+        self.assertLess(geometria["factor_escala"], 1)
+        self.assertTrue(any("se redujeron" in a for a in geometria["advertencias"]))
+        recintos = [e for e in geometria["espacios"] if not e["es_circulacion"]]
+        for recinto in recintos:
+            self.assertAlmostEqual(
+                recinto["area_obtenida"], recinto["area_solicitada"] * geometria["factor_escala"], delta=0.1
+            )
+
+    def test_balance_de_areas(self) -> None:
+        geometria = generar_geometria_2d(TERRENO_BASE, ESPACIOS_CASA, _preferencias())
+        balance = geometria["balance_areas"]
+
+        self.assertEqual(balance, calcular_balance_areas(geometria["espacios"]))
+        self.assertEqual(balance["total_solicitada"], 96.0)
+        self.assertAlmostEqual(balance["total_obtenida"], 96.0, delta=0.3)
+        self.assertGreater(balance["total_circulacion"], 0)
+        self.assertAlmostEqual(
+            balance["total_construida"], balance["total_obtenida"] + balance["total_circulacion"], delta=0.02
+        )
+        self.assertEqual(len(balance["detalle"]), 9)
+        fila = balance["detalle"][0]
+        self.assertEqual(set(fila), {"id", "nombre", "zona", "planta", "area_solicitada", "area_obtenida", "diferencia"})
+
+    def test_validar_geometria_detecta_conflictos(self) -> None:
+        base = {"planta": 1, "nombre": "A", "id": "a"}
+        espacios = [
+            {**base, "x": 1, "y": 1, "ancho": 3, "alto": 3},
+            {**base, "id": "b", "nombre": "B", "x": 2, "y": 2, "ancho": 3, "alto": 3},
+            {**base, "id": "c", "nombre": "C", "x": 8, "y": 1, "ancho": 3, "alto": 3},
+        ]
+        tipos = {c["tipo"] for c in validar_geometria(espacios, 10, 20, 1)}
+        self.assertEqual(tipos, {"SOLAPE", "FUERA_DE_LIMITES"})
+
+    def test_area_construible_coincide_con_us02(self) -> None:
+        for terreno in ({"frente": 10, "fondo": 20, "area_total": 200, "retiro": 1},
+                        {"frente": 10, "fondo": 20, "area_total": 100, "retiro": 1}):
+            construible = rectangulo_construible(**terreno)
+            esperado = TerrenoController.calcular_area_construible(**terreno)
+            self.assertAlmostEqual(construible["ancho"] * construible["fondo"], esperado, delta=0.3)
+
+    def test_terreno_demasiado_angosto(self) -> None:
+        terreno = {"frente": 4, "fondo": 30, "area_total": 120, "retiro": 0.5}
+        with self.assertRaises(LayoutImposible):
+            generar_geometria_2d(terreno, ESPACIOS_CASA, _preferencias())
+
+    def test_detecta_dormitorios_y_banos(self) -> None:
+        for tipo in ("Dormitorio Principal", "Habitación de huéspedes", "Cuarto de niños", "Recámara"):
+            self.assertTrue(es_dormitorio(tipo), tipo)
+        for tipo in ("Baño Completo", "Medio Baño", "bano social", "Aseo"):
+            self.assertTrue(es_bano(tipo), tipo)
+        for tipo in ("Sala", "Cocina", "Bodega"):
+            self.assertFalse(es_dormitorio(tipo) or es_bano(tipo), tipo)
+
+
+class TestUS05PropuestaHTTP(unittest.TestCase):
+    """Prerequisites, generation, versions, rollback and permissions over HTTP."""
+
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory(prefix="artemus-us05-")
+        self.addCleanup(temp_dir.cleanup)
+        self.db_path = str(Path(temp_dir.name) / "us05.sqlite3")
+        self.server = create_server(
+            host="127.0.0.1",
+            port=0,
+            db_path=self.db_path,
+            jwt_secret="us05-propuesta-test-secret-with-at-least-32-bytes",
+        )
+        self.port = self.server.server_address[1]
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+
+        def detener() -> None:
+            self.server.shutdown()
+            thread.join(timeout=5)
+            self.server.server_close()
+
+        self.addCleanup(detener)
+        self._esperar_servidor()
+        self.duena = self._registrar("Ana Dueña", "ana@example.com", "PROPIETARIO")
+        self.otro = self._registrar("Beto Vecino", "beto@example.com", "PROPIETARIO")
+        self.arquitecto = self._registrar("Arq. Carla", "carla@example.com", "ARQUITECTO")
+        status, body, _ = self._request("POST", "/api/proyectos", {"nombre": "Casa Ana"}, self.duena)
+        self.assertEqual(status, 201)
+        self.proyecto_id = body["proyecto"]["proyecto_id"]
+        self.ruta = f"/api/proyectos/{self.proyecto_id}/propuesta"
+        self.ruta_generar = f"{self.ruta}/generar"
+
+    def _esperar_servidor(self) -> None:
+        limite = time.monotonic() + 5
+        while time.monotonic() < limite:
+            try:
+                self._request("GET", "/api/auth/me")
+                return
+            except OSError:
+                time.sleep(0.01)
+        self.fail("The local HTTP server did not start within five seconds.")
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: Any = None,
+        cookie: str | None = None,
+    ) -> tuple[int, dict[str, Any], str | None]:
+        headers: dict[str, str] = {}
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if cookie:
+            headers["Cookie"] = f"{AUTH_COOKIE}={cookie}"
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            raw = response.read()
+            set_cookie = response.getheader("Set-Cookie")
+        finally:
+            connection.close()
+        nueva_cookie = None
+        if set_cookie:
+            parsed = SimpleCookie()
+            parsed.load(set_cookie)
+            if AUTH_COOKIE in parsed:
+                nueva_cookie = parsed[AUTH_COOKIE].value
+        return response.status, json.loads(raw.decode("utf-8")) if raw else {}, nueva_cookie
+
+    def _registrar(self, nombre: str, correo: str, rol: str) -> str:
+        status, _, cookie = self._request(
+            "POST",
+            "/api/auth/register",
+            {"nombre_completo": nombre, "correo": correo, "contrasena": PASSWORD, "rol": rol},
+        )
+        self.assertEqual(status, 201)
+        return str(cookie)
+
+    def _guardar_terreno(self, datos: dict[str, Any] | None = None) -> None:
+        status, body, _ = self._request(
+            "PUT", f"/api/proyectos/{self.proyecto_id}/terreno", datos or TERRENO_BASE, self.duena
+        )
+        self.assertEqual(status, 200, body)
+
+    def _agregar_espacio(self, tipo: str, zona: str, area: float, cantidad: int = 1, planta: int = 1) -> str:
+        status, body, _ = self._request(
+            "POST",
+            f"/api/proyectos/{self.proyecto_id}/espacios",
+            {"tipo": tipo, "zona": zona, "cantidad": cantidad, "area_deseada": area, "planta_preferida": planta},
+            self.duena,
+        )
+        self.assertEqual(status, 201, body)
+        return next(e["espacio_id"] for e in body["espacios"] if e["tipo"] == tipo)
+
+    def _guardar_preferencias(self, distribucion: dict[str, int] | None = None, **cambios: Any) -> None:
+        status, body, _ = self._request(
+            "PUT",
+            f"/api/proyectos/{self.proyecto_id}/preferencias",
+            {**_preferencias(**cambios), "distribucion_niveles": distribucion},
+            self.duena,
+        )
+        self.assertEqual(status, 200, body)
+
+    def _preparar_proyecto(self) -> None:
+        self._guardar_terreno()
+        self._agregar_espacio("Sala", "social", 18)
+        self._agregar_espacio("Cocina", "servicio", 11)
+        self._agregar_espacio("Baño Completo", "servicio", 5)
+        self._agregar_espacio("Dormitorio Principal", "privada", 16)
+        self._agregar_espacio("Dormitorio Secundario", "privada", 12, cantidad=2)
+        self._guardar_preferencias()
+
+    def _generar(self, cookie: str | None = None) -> tuple[int, dict[str, Any]]:
+        status, body, _ = self._request("POST", self.ruta_generar, cookie=cookie or self.duena)
+        return status, body
+
+    def _contar(self, tabla: str) -> int:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
+        finally:
+            conn.close()
+
+    def _estado_proyecto(self) -> str:
+        _, body, _ = self._request("GET", f"/api/proyectos/{self.proyecto_id}", cookie=self.duena)
+        return body["proyecto"]["estado"]
+
+    def test_proyecto_vacio_lista_todos_los_pendientes(self) -> None:
+        status, body, _ = self._request("GET", self.ruta, cookie=self.duena)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["pendientes"]), 5)
+        self.assertEqual(body["versiones"], [])
+        self.assertIsNone(body["propuesta"])
+        self.assertIsNone(body["version_activa"])
+
+    def test_generar_bloqueado_con_pendientes(self) -> None:
+        self._guardar_terreno()
+        self._agregar_espacio("Sala", "social", 18)
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 400)
+        pendientes = body["detalles"]["pendientes"]
+        self.assertEqual(len(pendientes), 3)  # preferencias, dormitorio y baño
+        self.assertTrue(any("preferencias" in p for p in pendientes))
+        self.assertEqual(self._contar("propuestas"), 0)
+        self.assertEqual(self._contar("versiones_layout"), 0)
+
+    def test_generar_crea_v1(self) -> None:
+        self._preparar_proyecto()
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 201, body)
+        version = body["version"]
+        self.assertEqual(version["codigo_version"], "v1.0")
+        self.assertEqual(version["numero"], 1)
+        self.assertEqual(version["estado"], "BORRADOR")
+        self.assertTrue(version["es_activa"])
+        self.assertEqual(version["area_solicitada"], 74.0)
+        self.assertAlmostEqual(version["area_obtenida"], 74.0, delta=0.3)
+        self.assertEqual(body["propuesta"]["estado"], "BORRADOR")
+        self.assertEqual([v["codigo_version"] for v in body["versiones"]], ["v1.0"])
+
+        geometria = version["geometria"]
+        self.assertEqual(geometria["terreno"]["frente"], 10.0)
+        self.assertEqual(len([e for e in geometria["espacios"] if not e["es_circulacion"]]), 6)
+        self.assertTrue(geometria["puertas"])
+        self.assertTrue(geometria["ventanas"])
+        for a, b in itertools.combinations(geometria["espacios"], 2):
+            self.assertFalse(_solapan(a, b), f"{a['nombre']} / {b['nombre']}")
+        self.assertEqual(self._estado_proyecto(), "CON_PROPUESTA")
+
+    def test_regenerar_da_otra_variante_y_marca_la_anterior_obsoleta(self) -> None:
+        self._preparar_proyecto()
+        _, primera = self._generar()
+
+        status, segunda = self._generar()
+
+        self.assertEqual(status, 201)
+        self.assertEqual(segunda["version"]["codigo_version"], "v2.0")
+        estados = {v["codigo_version"]: (v["estado"], v["es_activa"]) for v in segunda["versiones"]}
+        self.assertEqual(estados, {"v2.0": ("BORRADOR", True), "v1.0": ("OBSOLETA", False)})
+        posiciones = lambda body: sorted((e["id"], e["x"], e["y"]) for e in body["version"]["geometria"]["espacios"])  # noqa: E731
+        self.assertNotEqual(posiciones(primera), posiciones(segunda))
+
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.duena)
+        self.assertEqual(consulta["version_activa"]["codigo_version"], "v2.0")
+        # The stored v1 geometry is unchanged.
+        v1 = next(v for v in consulta["versiones"] if v["numero"] == 1)
+        self.assertEqual(v1["geometria"], primera["version"]["geometria"])
+
+    def test_sobreocupacion_hace_rollback_sin_escribir_nada(self) -> None:
+        self._guardar_terreno({"frente": 8, "fondo": 12, "area_total": 96, "orientacion": "SUR", "retiro": 1})
+        self._agregar_espacio("Sala-Comedor", "social", 26)
+        self._agregar_espacio("Cocina", "servicio", 11)
+        self._agregar_espacio("Baño Completo", "servicio", 5)
+        self._agregar_espacio("Dormitorio Principal", "privada", 16)
+        self._agregar_espacio("Dormitorio Secundario", "privada", 12, cantidad=2)
+        self._guardar_preferencias()
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 422, body)
+        self.assertEqual(body["detalles"]["area_solicitada"], 82.0)
+        self.assertEqual(body["detalles"]["area_construible_total"], 60.0)
+        self.assertEqual(body["detalles"]["exceso_m2"], 22.0)
+        self.assertEqual(self._contar("propuestas"), 0)
+        self.assertEqual(self._contar("versiones_layout"), 0)
+        self.assertEqual(self._estado_proyecto(), "BORRADOR")
+
+    def test_sobreocupacion_no_toca_la_version_existente(self) -> None:
+        self._preparar_proyecto()
+        self._generar()
+        self._agregar_espacio("Estudio", "social", 80)
+
+        status, _ = self._generar()
+
+        self.assertEqual(status, 422)
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.duena)
+        self.assertEqual([(v["codigo_version"], v["estado"]) for v in consulta["versiones"]], [("v1.0", "BORRADOR")])
+
+    def test_mas_plantas_admiten_mas_area(self) -> None:
+        self._preparar_proyecto()
+        self._agregar_espacio("Estudio", "social", 80)
+        _, prefs, _ = self._request("GET", f"/api/proyectos/{self.proyecto_id}/preferencias", cookie=self.duena)
+        distribucion = {e["espacio_id"]: 2 if e["zona"] == "privada" else 1 for e in prefs["espacios"]}
+        self._guardar_preferencias(distribucion, numero_plantas=2)
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 201, body)
+        geometria = body["version"]["geometria"]
+        self.assertEqual(geometria["numero_plantas"], 2)
+        self.assertEqual({e["planta"] for e in geometria["espacios"] if e["zona"] == "privada"}, {2})
+        self.assertEqual(sorted(e["planta"] for e in geometria["espacios"] if e["tipo"] == "Escalera"), [1, 2])
+
+    def test_area_minima_habitable(self) -> None:
+        self._preparar_proyecto()
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("UPDATE espacios_requeridos SET area_deseada = 4 WHERE tipo = 'Dormitorio Principal'")
+        conn.commit()
+        conn.close()
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 400)
+        self.assertIn("área mínima", body["error"])
+        self.assertEqual(self._contar("versiones_layout"), 0)
+
+    def test_terreno_sin_espacio_util_responde_422(self) -> None:
+        self._guardar_terreno({"frente": 4, "fondo": 30, "area_total": 120, "orientacion": "SUR", "retiro": 0.5})
+        self._agregar_espacio("Sala", "social", 18)
+        self._agregar_espacio("Baño Completo", "servicio", 5)
+        self._agregar_espacio("Dormitorio Principal", "privada", 16)
+        self._guardar_preferencias()
+
+        status, body = self._generar()
+
+        self.assertEqual(status, 422)
+        self.assertIn("angosto", body["error"])
+        self.assertEqual(self._contar("versiones_layout"), 0)
+
+    def test_la_base_de_datos_impide_modificar_una_version(self) -> None:
+        self._preparar_proyecto()
+        _, body = self._generar()
+        version_id = body["version"]["version_id"]
+
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for columna, valor in (("area_obtenida", 0), ("geometria_json", "'{}'"), ("numero", 9)):
+            with self.subTest(columna=columna), self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(f"UPDATE versiones_layout SET {columna} = {valor} WHERE version_id = ?", (version_id,))
+        # US-07 only changes the state.
+        conn.execute("UPDATE versiones_layout SET estado = 'ACEPTADA' WHERE version_id = ?", (version_id,))
+        conn.commit()
+
+        _, consulta, _ = self._request("GET", self.ruta, cookie=self.duena)
+        self.assertEqual(consulta["version_activa"]["estado"], "ACEPTADA")
+
+    def test_version_aceptada_sigue_activa_al_regenerar(self) -> None:
+        self._preparar_proyecto()
+        _, body = self._generar()
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("UPDATE versiones_layout SET estado = 'ACEPTADA' WHERE version_id = ?", (body["version"]["version_id"],))
+        conn.commit()
+        conn.close()
+
+        _, segunda = self._generar()
+
+        estados = {v["codigo_version"]: (v["estado"], v["es_activa"]) for v in segunda["versiones"]}
+        self.assertEqual(estados, {"v1.0": ("ACEPTADA", True), "v2.0": ("BORRADOR", False)})
+
+    def test_arquitecto_consulta_pero_no_genera(self) -> None:
+        self._preparar_proyecto()
+        _, body = self._generar()
+
+        status, consulta, _ = self._request("GET", self.ruta, cookie=self.arquitecto)
+        self.assertEqual(status, 200)
+        self.assertEqual(consulta["version_activa"]["version_id"], body["version"]["version_id"])
+
+        status, _ = self._generar(self.arquitecto)
+        self.assertEqual(status, 403)
+
+    def test_otro_propietario_no_ve_el_proyecto(self) -> None:
+        self._preparar_proyecto()
+        self._generar()
+
+        for method, path in (("GET", self.ruta), ("POST", self.ruta_generar)):
+            with self.subTest(method=method, path=path):
+                status, _, _ = self._request(method, path, cookie=self.otro)
+                self.assertEqual(status, 404)
+
+    def test_requiere_sesion(self) -> None:
+        status, _, _ = self._request("GET", self.ruta)
+        self.assertEqual(status, 401)
+        status, _, _ = self._request("POST", self.ruta_generar)
+        self.assertEqual(status, 401)
+
+    def test_cuerpo_de_generacion_debe_estar_vacio(self) -> None:
+        self._preparar_proyecto()
+
+        status, _, _ = self._request("POST", self.ruta_generar, {"frente": 99}, self.duena)
+        self.assertEqual(status, 400)
+        status, _, _ = self._request("POST", self.ruta_generar, {}, self.duena)
+        self.assertEqual(status, 201)
+
+    def test_metodos_no_permitidos(self) -> None:
+        for method, path in (
+            ("PUT", self.ruta), ("DELETE", self.ruta), ("POST", self.ruta), ("GET", self.ruta_generar)
+        ):
+            with self.subTest(method=method, path=path):
+                status, _, _ = self._request(method, path, cookie=self.duena)
+                self.assertEqual(status, 405)
+
+    def test_eliminar_proyecto_borra_propuesta_y_versiones(self) -> None:
+        self._preparar_proyecto()
+        self._generar()
+
+        status, _, _ = self._request("DELETE", f"/api/proyectos/{self.proyecto_id}", cookie=self.duena)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(self._contar("propuestas"), 0)
+        self.assertEqual(self._contar("versiones_layout"), 0)
+
+
+class TestDatosDemo(unittest.TestCase):
+    def test_proyecto_demo_con_v1_es_idempotente(self) -> None:
+        ctx = crear_aplicacion(":memory:", jwt_secret="us05-demo-test-secret-with-at-least-32-bytes")
+        self.addCleanup(ctx.cerrar)
+
+        poblar_datos_demo(ctx)
+        poblar_datos_demo(ctx)
+
+        usuario = UsuarioDAO(ctx.conexion_bd).obtener_por_correo("propietario@artemus.app")
+        proyectos = ctx.proyecto_controller.listar_proyectos(usuario)["proyectos"]
+        self.assertEqual([p["nombre"] for p in proyectos], [PROYECTO_DEMO])
+        self.assertEqual(proyectos[0]["estado"], "CON_PROPUESTA")
+        respuesta = ctx.frm_generador_layout.listar_versiones(usuario, proyectos[0]["proyecto_id"])
+        self.assertEqual([v["codigo_version"] for v in respuesta["versiones"]], ["v1.0"])
+        geometria = respuesta["version_activa"]["geometria"]
+        self.assertEqual(geometria["terreno"]["frente"], 12.0)
+        self.assertEqual(geometria["estilo"], "Contemporáneo")
+        self.assertEqual(geometria["factor_escala"], 1.0)
+        self.assertEqual(respuesta["pendientes"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
