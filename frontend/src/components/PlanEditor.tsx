@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
-import { ArrowLeft, Download, Maximize2, Pencil, Plus, Redo2, Undo2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { ArrowLeft, Download, Maximize2, Plus, Redo2, Undo2 } from 'lucide-react';
 import { usePlanStore, type PlanSaveStatus } from '../store/usePlanStore';
-import type { Floor, Plan, Point, UnitSystem, Wall } from '../types/plan';
+import type { UnitSystem } from '../types/plan';
 import './planEditor.css';
+import './cad.css';
+import { FloorPlanCanvas } from './FloorPlanCanvas';
+import { LeftToolbar } from './LeftToolbar';
+import { RightInspector } from './RightInspector';
+import { SlideOutDrawer } from './SlideOutDrawer';
+import { ExportModal } from './ExportModal';
+import { CommandPalette } from './CommandPalette';
+import { FURNITURE_CATALOG } from '../utils/catalog';
+
 
 export interface PlanEditorProps {
   planId: string;
@@ -11,32 +20,6 @@ export interface PlanEditorProps {
   beforeNavigateRef?: RefObject<(() => Promise<boolean>) | null>;
 }
 
-interface Bounds {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-}
-
-interface CanvasTransform {
-  scale: number;
-  offsetX: number;
-  offsetY: number;
-}
-
-interface PlanPreviewProps {
-  floor: Floor;
-  units: UnitSystem;
-  gridStepCm: number;
-  zoomPct: number;
-  wallMode: boolean;
-  pendingPoint: Point | null;
-  canWrite: boolean;
-  onPickPoint: (point: Point) => void;
-}
-
-const CANVAS_WIDTH = 1100;
-const CANVAS_HEIGHT = 680;
 const UNIT_OPTIONS: readonly { value: UnitSystem; label: string }[] = [
   { value: 'ft-in', label: 'Pies y pulgadas (ft-in)' },
   { value: 'm', label: 'Metros (m)' },
@@ -45,180 +28,6 @@ const UNIT_OPTIONS: readonly { value: UnitSystem; label: string }[] = [
   { value: 'ft', label: 'Pies decimales (ft)' },
   { value: 'in', label: 'Pulgadas (in)' },
 ];
-
-function boundsFor(floor: Floor): Bounds {
-  const points: Point[] = [];
-  for (const wall of floor.walls) points.push(wall.a, wall.b);
-  for (const room of floor.rooms) points.push(...room.polygon);
-  for (const furniture of floor.furniture) {
-    points.push(
-      { x: furniture.x - furniture.widthCm / 2, y: furniture.y - furniture.depthCm / 2 },
-      { x: furniture.x + furniture.widthCm / 2, y: furniture.y + furniture.depthCm / 2 },
-    );
-  }
-  if (points.length === 0) return { minX: 0, minY: 0, maxX: 1000, maxY: 700 };
-  const minX = Math.min(...points.map((point) => point.x));
-  const minY = Math.min(...points.map((point) => point.y));
-  const maxX = Math.max(...points.map((point) => point.x));
-  const maxY = Math.max(...points.map((point) => point.y));
-  const margin = 100;
-  return {
-    minX: minX - margin,
-    minY: minY - margin,
-    maxX: Math.max(maxX + margin, minX + 300),
-    maxY: Math.max(maxY + margin, minY + 300),
-  };
-}
-
-function transformFor(floor: Floor, zoomPct: number): { bounds: Bounds; transform: CanvasTransform } {
-  const bounds = boundsFor(floor);
-  const worldWidth = Math.max(1, bounds.maxX - bounds.minX);
-  const worldHeight = Math.max(1, bounds.maxY - bounds.minY);
-  const scale = Math.min((CANVAS_WIDTH - 100) / worldWidth, (CANVAS_HEIGHT - 100) / worldHeight) * zoomPct / 100;
-  const drawnWidth = worldWidth * scale;
-  const drawnHeight = worldHeight * scale;
-  return {
-    bounds,
-    transform: {
-      scale,
-      offsetX: (CANVAS_WIDTH - drawnWidth) / 2 - bounds.minX * scale,
-      offsetY: (CANVAS_HEIGHT - drawnHeight) / 2 - bounds.minY * scale,
-    },
-  };
-}
-
-function setLine(ctx: CanvasRenderingContext2D, a: Point, b: Point, transform: CanvasTransform) {
-  ctx.moveTo(transform.offsetX + a.x * transform.scale, transform.offsetY + a.y * transform.scale);
-  ctx.lineTo(transform.offsetX + b.x * transform.scale, transform.offsetY + b.y * transform.scale);
-}
-
-function drawPlan(ctx: CanvasRenderingContext2D, floor: Floor, gridStepCm: number, zoomPct: number, pendingPoint: Point | null) {
-  const { bounds, transform } = transformFor(floor, zoomPct);
-  const pointToCanvas = (point: Point) => ({
-    x: transform.offsetX + point.x * transform.scale,
-    y: transform.offsetY + point.y * transform.scale,
-  });
-
-  ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-  ctx.fillStyle = '#fbfcf9';
-  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(18, 18, CANVAS_WIDTH - 36, CANVAS_HEIGHT - 36);
-  ctx.clip();
-
-  const gridStep = Math.max(10, Number.isFinite(gridStepCm) ? gridStepCm : 50);
-  const gridLines = Math.ceil((bounds.maxX - bounds.minX) / gridStep) + Math.ceil((bounds.maxY - bounds.minY) / gridStep);
-  if (gridLines < 600) {
-    ctx.strokeStyle = '#e8ece4';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = Math.ceil(bounds.minX / gridStep) * gridStep; x <= bounds.maxX; x += gridStep) {
-      setLine(ctx, { x, y: bounds.minY }, { x, y: bounds.maxY }, transform);
-    }
-    for (let y = Math.ceil(bounds.minY / gridStep) * gridStep; y <= bounds.maxY; y += gridStep) {
-      setLine(ctx, { x: bounds.minX, y }, { x: bounds.maxX, y }, transform);
-    }
-    ctx.stroke();
-  }
-
-  for (const [index, room] of floor.rooms.entries()) {
-    if (room.polygon.length < 3) continue;
-    const first = pointToCanvas(room.polygon[0]);
-    ctx.beginPath();
-    ctx.moveTo(first.x, first.y);
-    for (const point of room.polygon.slice(1)) {
-      const position = pointToCanvas(point);
-      ctx.lineTo(position.x, position.y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = index % 2 === 0 ? 'rgba(111, 154, 116, .15)' : 'rgba(100, 128, 170, .13)';
-    ctx.fill();
-    ctx.strokeStyle = '#8c998a';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    const center = room.polygon.reduce((total, point) => ({ x: total.x + point.x, y: total.y + point.y }), { x: 0, y: 0 });
-    const label = pointToCanvas({ x: center.x / room.polygon.length, y: center.y / room.polygon.length });
-    ctx.fillStyle = '#47534a';
-    ctx.font = '600 13px Inter, ui-sans-serif, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(room.name, label.x, label.y);
-  }
-
-  for (const wall of floor.walls) drawWall(ctx, wall, transform);
-  for (const opening of floor.openings) {
-    const wall = floor.walls.find((item) => item.id === opening.wallId);
-    if (!wall) continue;
-    const dx = wall.b.x - wall.a.x;
-    const dy = wall.b.y - wall.a.y;
-    const length = Math.hypot(dx, dy);
-    if (length === 0) continue;
-    const ux = dx / length;
-    const uy = dy / length;
-    const half = opening.widthCm / 2;
-    const start = pointToCanvas({ x: wall.a.x + ux * (opening.offsetCm - half), y: wall.a.y + uy * (opening.offsetCm - half) });
-    const end = pointToCanvas({ x: wall.a.x + ux * (opening.offsetCm + half), y: wall.a.y + uy * (opening.offsetCm + half) });
-    ctx.strokeStyle = '#fbfcf9';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
-    ctx.strokeStyle = opening.kind === 'window' ? '#3d7fb0' : '#98662f';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
-  }
-
-  for (const furniture of floor.furniture) {
-    const center = pointToCanvas({ x: furniture.x, y: furniture.y });
-    ctx.save();
-    ctx.translate(center.x, center.y);
-    ctx.rotate(furniture.rotation * Math.PI / 180);
-    ctx.fillStyle = '#f4e7d3';
-    ctx.strokeStyle = '#aa8758';
-    ctx.lineWidth = 1.2;
-    ctx.fillRect(-furniture.widthCm * transform.scale / 2, -furniture.depthCm * transform.scale / 2,
-      furniture.widthCm * transform.scale, furniture.depthCm * transform.scale);
-    ctx.strokeRect(-furniture.widthCm * transform.scale / 2, -furniture.depthCm * transform.scale / 2,
-      furniture.widthCm * transform.scale, furniture.depthCm * transform.scale);
-    ctx.restore();
-  }
-
-  for (const dimension of floor.dimensions) {
-    const start = pointToCanvas(dimension.a);
-    const end = pointToCanvas(dimension.b);
-    ctx.strokeStyle = '#6b7688';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(end.x, end.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  if (pendingPoint) {
-    const marker = pointToCanvas(pendingPoint);
-    ctx.fillStyle = '#426b52';
-    ctx.beginPath();
-    ctx.arc(marker.x, marker.y, 5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function drawWall(ctx: CanvasRenderingContext2D, wall: Wall, transform: CanvasTransform) {
-  ctx.strokeStyle = wall.wallType === 'brick' ? '#77463b' : wall.wallType === 'timber' ? '#8e7047' : '#48524a';
-  ctx.lineWidth = Math.max(2, wall.thicknessCm * transform.scale);
-  ctx.lineCap = 'square';
-  ctx.beginPath();
-  setLine(ctx, wall.a, wall.b, transform);
-  ctx.stroke();
-}
 
 function statusLabel(status: PlanSaveStatus): string {
   switch (status) {
@@ -235,63 +44,12 @@ function statusLabel(status: PlanSaveStatus): string {
   }
 }
 
-function exportPlan(plan: Plan) {
-  const blob = new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  const safeName = plan.name.trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/gu, '') || 'plano';
-  anchor.href = url;
-  anchor.download = `${safeName}.spaceplanner.json`;
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-function PlanPreview({ floor, units, gridStepCm, zoomPct, wallMode, pendingPoint, canWrite, onPickPoint }: PlanPreviewProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const context = canvas?.getContext('2d');
-    if (canvas && context) drawPlan(context, floor, gridStepCm, zoomPct, pendingPoint);
-  }, [floor, gridStepCm, zoomPct, pendingPoint]);
-
-  function handleCanvasClick(event: MouseEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    if (!canvas || !wallMode || !canWrite) return;
-    const rectangle = canvas.getBoundingClientRect();
-    if (rectangle.width === 0 || rectangle.height === 0) return;
-    const canvasX = (event.clientX - rectangle.left) * (CANVAS_WIDTH / rectangle.width);
-    const canvasY = (event.clientY - rectangle.top) * (CANVAS_HEIGHT / rectangle.height);
-    const { transform } = transformFor(floor, zoomPct);
-    onPickPoint({
-      x: (canvasX - transform.offsetX) / transform.scale,
-      y: (canvasY - transform.offsetY) / transform.scale,
-    });
-  }
-
-  return (
-    <figure className={wallMode ? 'plan-preview wall-mode' : 'plan-preview'} aria-label={`Vista previa de ${floor.name}`}>
-      <canvas
-        ref={canvasRef}
-        width={CANVAS_WIDTH}
-        height={CANVAS_HEIGHT}
-        aria-label={`Plano de ${floor.name} en ${units}`}
-        onClick={handleCanvasClick}
-      />
-      <figcaption>
-        {wallMode
-          ? pendingPoint ? 'Selecciona el extremo del muro.' : 'Selecciona el inicio del muro.'
-          : 'Vista previa del plano. Usa “Dibujar muro” para agregar un primer trazo.'}
-      </figcaption>
-    </figure>
-  );
-}
-
 export default function PlanEditor({ planId, accountId, onClose, beforeNavigateRef }: PlanEditorProps) {
   const store = usePlanStore({ planId, accountId });
   const [zoomPct, setZoomPct] = useState(100);
-  const [wallMode, setWallMode] = useState(false);
-  const [pendingPoint, setPendingPoint] = useState<Point | null>(null);
+  const [fitKey, setFitKey] = useState(0);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [editingPlanName, setEditingPlanName] = useState(false);
   const [draftPlanName, setDraftPlanName] = useState('');
   const [editingFloorName, setEditingFloorName] = useState(false);
@@ -310,26 +68,105 @@ export default function PlanEditor({ planId, accountId, onClose, beforeNavigateR
     setEditingFloorName(false);
   }, [activeFloor?.id, activeFloor?.name]);
 
+  // Global SpacePlanner keyboard shortcuts
   useEffect(() => {
-    function handleShortcut(event: KeyboardEvent) {
-      const target = event.target;
-      if (target instanceof HTMLElement && (
-        target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName)
-      )) return;
-      if (!(event.ctrlKey || event.metaKey)) return;
-      const key = event.key.toLowerCase();
-      if (key === 'z') {
-        event.preventDefault();
-        if (event.shiftKey) store.redo();
-        else store.undo();
-      } else if (key === 'y') {
-        event.preventDefault();
-        store.redo();
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable;
+
+      // Ctrl+K / Cmd+K Command Palette works everywhere
+      if (canWrite && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
       }
+
+      // Undo / Redo always active outside inputs
+      if (!canWrite || exportOpen || cmdOpen || !activeFloor) return;
+      if ((e.ctrlKey || e.metaKey) && !inInput) {
+        if (e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) store.redo();
+          else store.undo();
+          return;
+        }
+        if (e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          store.redo();
+          return;
+        }
+        if (e.key.toLowerCase() === 'd' && store.selection) {
+          e.preventDefault();
+          store.duplicateSelection();
+          return;
+        }
+      }
+
+      if (inInput || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (k === 'v' || k === 'escape') {
+        store.setTool('select');
+        if (k === 'escape') store.setSelection(null);
+      } else if (k === 'h') {
+        store.setTool('pan');
+      } else if (k === 'w') {
+        store.setSelection(null);
+        store.setTool('wall');
+      } else if (k === 'r') {
+        store.setSelection(null);
+        store.setTool('room');
+      } else if (k === 'd') {
+        store.setSelection(null);
+        store.setTool('door');
+      } else if (k === 'n') {
+        store.setSelection(null);
+        store.setTool('window');
+      } else if (k === 'p') {
+        store.setSelection(null);
+        store.setTool('passthrough');
+      } else if (k === 'b') {
+        store.setSelection(null);
+        if (!store.activeCatalogId) store.setActiveCatalogId(FURNITURE_CATALOG[0].id);
+        store.setTool('furniture');
+      } else if (k === 'm') {
+        store.setTool('measure');
+      } else if (k === 'i') {
+        store.setTool('dimension');
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (store.selection) {
+          e.preventDefault();
+          store.deleteSelection();
+        }
+      } else if (
+        store.selection?.type === 'furniture' &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+      ) {
+        e.preventDefault();
+        const item = activeFloor.furniture.find((f) => f.id === store.selection?.id);
+        if (item && !item.locked) {
+          const step = e.shiftKey ? 20 : 5;
+          const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+          const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+          store.updateFurniture(item.id, { x: item.x + dx, y: item.y + dy });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cmdOpen, exportOpen, store]);
+
+  const handleOpenFurnitureCategory = (cat: string) => {
+    store.setSelection(null);
+    store.setFurnitureCategoryFilter(cat);
+    if (!store.activeCatalogId) {
+      const first =
+        FURNITURE_CATALOG.find((c) => cat === 'Todos' || c.category === cat) ||
+        FURNITURE_CATALOG[0];
+      store.setActiveCatalogId(first.id);
     }
-    window.addEventListener('keydown', handleShortcut);
-    return () => window.removeEventListener('keydown', handleShortcut);
-  }, [store.redo, store.undo]);
+    store.setTool('furniture');
+  };
 
   useEffect(() => {
     if (!plan || plan.access === 'owner' || store.saveStatus === 'saved' || store.saveStatus === 'loading') return;
@@ -389,16 +226,6 @@ export default function PlanEditor({ planId, accountId, onClose, beforeNavigateR
     const nextName = draftFloorName.trim();
     if (nextName) store.renameFloor(activeFloor.id, nextName);
     setEditingFloorName(false);
-  }
-
-  function handleCanvasPoint(point: Point) {
-    if (!pendingPoint) {
-      setPendingPoint(point);
-      return;
-    }
-    store.addWallSegment(pendingPoint, point);
-    setPendingPoint(null);
-    setWallMode(false);
   }
 
   async function requestClose() {
@@ -483,8 +310,9 @@ export default function PlanEditor({ planId, accountId, onClose, beforeNavigateR
                 {UNIT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
             </label>
-            <button className="plan-editor-button export" type="button" onClick={() => exportPlan(plan)}>
-              <Download size={15} aria-hidden="true" /> Exportar JSON
+            {canWrite && <button className="plan-editor-button quiet" type="button" onClick={() => setCmdOpen(true)}>Buscar (Ctrl+K)</button>}
+            <button className="plan-editor-button export" type="button" onClick={() => setExportOpen(true)}>
+              <Download size={15} aria-hidden="true" /> Exportar
             </button>
           </div>
         </div>
@@ -504,28 +332,11 @@ export default function PlanEditor({ planId, accountId, onClose, beforeNavigateR
         </section>
       )}
 
-      <div className="plan-editor-content">
-        <aside className="plan-editor-sidebar" aria-label="Herramientas del plano">
-          <section className="plan-editor-tool-card">
-            <p className="plan-editor-overline">Boceto</p>
-            <h2>Herramientas base</h2>
-            <button
-              className={wallMode ? 'plan-editor-tool active' : 'plan-editor-tool'}
-              type="button"
-              disabled={!canWrite}
-              aria-pressed={wallMode}
-              onClick={() => {
-                setWallMode((enabled) => !enabled);
-                setPendingPoint(null);
-              }}
-            >
-              <Pencil size={16} aria-hidden="true" /> Dibujar muro
-            </button>
-            <p className="plan-editor-help">Haz clic en el canvas para marcar los dos extremos del primer muro.</p>
-          </section>
-          <section className="plan-editor-floor-card" aria-labelledby="plan-floor-heading">
-            <p className="plan-editor-overline">Nivel activo</p>
-            <h2 id="plan-floor-heading">{activeFloor?.name ?? 'Sin planta'}</h2>
+          <div className="plan-canvas-toolbar">
+            <div className="plan-canvas-floor-name">
+              <span>{activeFloor?.name ?? 'Sin planta'}</span>
+              {activeFloor && <small>Elevación {activeFloor.elevationCm} cm</small>}
+            </div>
             {editingFloorName && activeFloor && canWrite ? (
               <div className="plan-floor-rename">
                 <input
@@ -546,62 +357,119 @@ export default function PlanEditor({ planId, accountId, onClose, beforeNavigateR
             ) : canWrite && activeFloor ? (
               <button className="plan-editor-button quiet small" type="button" onClick={() => setEditingFloorName(true)}>Renombrar planta</button>
             ) : null}
-          </section>
-          {plan.floors.length > 1 && (
-            <section className="plan-editor-floor-list" aria-label="Plantas del plano">
-              <h3>Plantas</h3>
-              {plan.floors.map((floor, index) => (
-                <button
-                  className={floor.id === plan.activeFloorId ? 'plan-floor-item active' : 'plan-floor-item'}
-                  type="button"
-                  key={floor.id}
-                  onClick={() => store.selectFloor(floor.id)}
-                >
-                  <span className="plan-floor-index">{index + 1}</span>
-                  <span>{floor.name}</span>
-                </button>
-              ))}
-            </section>
-          )}
-        </aside>
-
-        <section className="plan-editor-workspace" aria-label="Área de dibujo">
-          <div className="plan-canvas-toolbar">
-            <div className="plan-canvas-floor-name">
-              <span>{activeFloor?.name ?? 'Sin planta'}</span>
-              {activeFloor && <small>Elevación {activeFloor.elevationCm} cm</small>}
-            </div>
             <div className="plan-canvas-view-controls">
-              <button className="plan-editor-button quiet small" type="button" onClick={() => setZoomPct((zoom) => Math.max(50, zoom - 10))} aria-label="Alejar">−</button>
+              <button className="plan-editor-button quiet small" type="button" onClick={() => setZoomPct((zoom) => Math.max(25, zoom - 10))} aria-label="Alejar">−</button>
               <label htmlFor="plan-zoom-range">Zoom {zoomPct}%</label>
-              <input id="plan-zoom-range" type="range" min={50} max={200} step={10} value={zoomPct} onChange={(event) => setZoomPct(Number(event.currentTarget.value))} />
-              <button className="plan-editor-button quiet small" type="button" onClick={() => setZoomPct((zoom) => Math.min(200, zoom + 10))} aria-label="Acercar">+</button>
-              <button className="plan-editor-button quiet small" type="button" onClick={() => setZoomPct(100)}>
+              <input id="plan-zoom-range" type="range" min={25} max={400} step={10} value={zoomPct} onChange={(event) => setZoomPct(Number(event.currentTarget.value))} />
+              <button className="plan-editor-button quiet small" type="button" onClick={() => setZoomPct((zoom) => Math.min(400, zoom + 10))} aria-label="Acercar">+</button>
+              <button className="plan-editor-button quiet small" type="button" onClick={() => setFitKey((k) => k + 1)}>
                 <Maximize2 size={13} aria-hidden="true" /> Ajustar vista
               </button>
             </div>
           </div>
-          {activeFloor ? (
-            <PlanPreview
-              floor={activeFloor}
-              units={plan.units}
-              gridStepCm={plan.gridStepCm}
-              zoomPct={zoomPct}
-              wallMode={wallMode && canWrite}
-              pendingPoint={pendingPoint}
-              canWrite={canWrite}
-              onPickPoint={handleCanvasPoint}
-            />
-          ) : <p className="plan-editor-empty">Este plano todavía no tiene plantas.</p>}
-          <div className="plan-editor-footnote">
-            <span>{activeFloor?.walls.length ?? 0} muros</span>
-            <span>{activeFloor?.rooms.length ?? 0} recintos</span>
-            <span>{activeFloor?.furniture.length ?? 0} muebles</span>
-            <span>{plan.planType === 'single' ? 'Plano libre' : 'Proyecto multi-planta'}</span>
-            <span>{statusLabel(store.saveStatus)}</span>
-          </div>
-        </section>
-      </div>
+      {activeFloor && <div className="editor-workspace">
+        {canWrite && <LeftToolbar
+          tool={store.tool}
+          onSelectTool={(t) => {
+            if (t !== 'select') store.setSelection(null);
+            store.setTool(t);
+          }}
+          onOpenFurnitureCategory={handleOpenFurnitureCategory}
+        />}
+
+        {canWrite && <SlideOutDrawer
+          tool={store.tool}
+          units={plan.units}
+          activeDoorStyleId={store.activeDoorStyleId}
+          activeWindowStyleId={store.activeWindowStyleId}
+          activeCatalogId={store.activeCatalogId}
+          furnitureCategory={store.furnitureCategoryFilter}
+          onSelectDoorStyle={(id) => store.setActiveDoorStyleId(id)}
+          onSelectWindowStyle={(id) => store.setActiveWindowStyleId(id)}
+          onSelectCatalogItem={(id) => store.setActiveCatalogId(id)}
+          onFurnitureCategoryChange={store.setFurnitureCategoryFilter}
+          onClose={() => store.setTool('select')}
+        />}
+
+        <div className="cad-canvas-wrapper" aria-label={`Vista previa de ${activeFloor.name}`}>
+        <FloorPlanCanvas key={activeFloor.id}
+          floor={activeFloor}
+          units={plan.units}
+          layers={plan.layers}
+          tool={canWrite ? store.tool : 'pan'}
+          setTool={canWrite ? store.setTool : () => {}}
+          selection={store.selection}
+          setSelection={store.setSelection}
+          activeDoorStyleId={store.activeDoorStyleId}
+          activeWindowStyleId={store.activeWindowStyleId}
+          activeCatalogId={store.activeCatalogId}
+          zoomPct={zoomPct}
+          onZoomChange={setZoomPct}
+          fitRequestKey={fitKey}
+          onAddRectangleRoom={store.addRectangleRoom}
+          onAddWallSegment={store.addWallSegment}
+          onResizeWall={store.resizeWall}
+          onMoveWalls={store.moveWallEndpoints}
+          onRenameRoom={store.renameRoom}
+          onFlipRoom={store.flipRoom}
+          onAddOpening={store.addOpening}
+          onUpdateOpening={store.updateOpening}
+          onAddFurniture={store.addFurniture}
+          onUpdateFurniture={store.updateFurniture}
+          onAddCustomDimension={store.addCustomDimension}
+          onDuplicateSelection={store.duplicateSelection}
+          onDeleteSelection={store.deleteSelection}
+          onPushHistory={store.pushHistorySnapshot}
+        />
+        </div>
+
+        {canWrite && <RightInspector
+          floor={activeFloor}
+          units={plan.units}
+          layers={plan.layers}
+          tool={store.tool}
+          selection={store.selection}
+          wallDefaults={store.wallDefaults}
+          onWallDefaultsChange={store.setWallDefaults}
+          onClearSelection={() => store.setSelection(null)}
+          onToggleLayer={store.toggleLayer}
+          onRenameRoom={store.renameRoom}
+          onSetRoomFinish={store.setRoomFinish}
+          onFlipRoom={store.flipRoom}
+          onResizeWall={store.resizeWall}
+          onUpdateWallProps={store.updateWallProps}
+          onUpdateOpening={store.updateOpening}
+          onUpdateFurniture={store.updateFurniture}
+          onDeleteSelection={store.deleteSelection}
+        />}
+      </div>}
+
+      <ExportModal
+        open={exportOpen}
+        plan={plan}
+        onClose={() => setExportOpen(false)}
+      />
+
+      {canWrite && <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onSelectTool={(t) => {
+          if (t !== 'select') store.setSelection(null);
+          if (t === 'furniture' && !store.activeCatalogId) {
+            store.setActiveCatalogId(FURNITURE_CATALOG[0].id);
+          }
+          store.setTool(t);
+        }}
+        onPlaceFurniture={(catId) => {
+          store.setSelection(null);
+          store.setActiveCatalogId(catId);
+          store.setTool('furniture');
+        }}
+        onFitView={() => setFitKey((k) => k + 1)}
+        onOpenExport={() => setExportOpen(true)}
+        onSetUnits={store.setUnits}
+        onAddFloor={store.addFloor}
+      />}
     </section>
   );
 }

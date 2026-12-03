@@ -113,6 +113,36 @@ class TestUS11PlanosHTTP(unittest.TestCase):
                 finally:
                     conn.close()
 
+    def test_spaceplanner_pdf_requires_session_and_valid_snapshot(self) -> None:
+        path = "/api/export/pdf"
+        plan = plan_data("export", "Plano de prueba")
+        plan["floors"][0]["dimensions"] = [{
+            "id": "dim-1", "a": {"x": 0, "y": 0}, "b": {"x": 350, "y": 0}, "offsetCm": 18,
+        }]
+        self.assertEqual(self._request("POST", path, {"plan": plan})[0], 401)
+        cookie = self._register_user("Exportador", "exportador@example.test")
+        self.assertEqual(self._request("POST", path, {"plan": {}}, cookie)[0], 400)
+        self.assertEqual(self._request("POST", path, {"plan": plan, "options": {"includeDimensions": "false"}}, cookie)[0], 400)
+        self.assertEqual(self._request("POST", path, {"plan": plan, "options": {"floorId": "missing"}}, cookie)[0], 400)
+
+        for paper, media_box in [("A4", b"841.89 595.28"), ("letter", b"792.00 612.00")]:
+            for include_dims in (True, False):
+                connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                try:
+                    connection.request("POST", path, body=json.dumps({
+                        "plan": plan, "options": {"paperSize": paper, "blackAndWhite": True, "includeDimensions": include_dims}
+                    }), headers={"Content-Type": "application/json", "Cookie": f"{AUTH_COOKIE}={cookie}"})
+                    response = connection.getresponse()
+                    pdf = response.read()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Content-Type"), "application/pdf")
+                    self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+                    self.assertIn(media_box, pdf)
+                    self.assertEqual(b"3.50 m" in pdf, include_dims)
+                    self.assertNotIn(b"/Subtype /Image", pdf)
+                finally:
+                    connection.close()
+
     def _start_server(self, *, seed_plans: bool) -> None:
         self.server = create_server(
             host="127.0.0.1",

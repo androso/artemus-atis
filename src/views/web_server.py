@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
+from backend.db import PlanValidationError, validate_plan
+from backend.export_pdf import generate_plan_pdf
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
 from src.controllers.exceptions import (
     ErrorAutenticacion,
@@ -666,6 +668,41 @@ def create_server(
 
                 if path.startswith("/api/auth/"):
                     self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    return
+
+                if path == "/api/export/pdf":
+                    if method != "POST":
+                        self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                        return
+                    self._usuario_actual()
+                    if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
+                        return
+                    payload = self._read_json()
+                    if payload is None:
+                        return
+                    try:
+                        plan = validate_plan(payload.get("plan"))
+                    except PlanValidationError as exc:
+                        raise ErrorValidacion(f"{exc.field}: {exc}") from exc
+                    options = payload.get("options", {})
+                    if not isinstance(options, dict):
+                        raise ErrorValidacion("Opciones de exportación inválidas.")
+                    if options.get("paperSize", "A4") not in ("A4", "letter"):
+                        raise ErrorValidacion("Tamaño de papel inválido.")
+                    for key in ("blackAndWhite", "includeDimensions", "includeLabels", "includeSchedule"):
+                        if key in options and not isinstance(options[key], bool):
+                            raise ErrorValidacion(f"{key} debe ser booleano.")
+                    if "floorId" in options and not any(f["id"] == options["floorId"] for f in plan["floors"]):
+                        raise ErrorValidacion("Planta inválida.")
+                    contenido = generate_plan_pdf(plan, options)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Disposition", 'attachment; filename="plano.pdf"')
+                    self.send_header("Content-Length", str(len(contenido)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(contenido)
                     return
 
                 if path == "/api/plans" or path.startswith("/api/plans/"):
