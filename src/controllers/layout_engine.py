@@ -58,6 +58,10 @@ PASO_TRAMO_MINIMO = 0.8
 # Clearance between an opening and the end of its wall stretch, on each side.
 MARGEN_ABERTURA = 0.1
 EPSILON = 0.02
+# Narrowest side a room may have: an interior door's width. A narrower room is not
+# usable and cannot take a door on its short side.
+ANCHO_MINIMO_HABITABLE = 0.9
+EXTERIOR = "EXTERIOR"
 NUMERO_VARIANTES = 4
 _ORDENES_ZONAS = (("social", "servicio", "privada"), ("social", "privada", "servicio"))
 
@@ -170,7 +174,16 @@ def _columnas(fila: list[dict[str, Any]], profundidad: float) -> list[list[dict[
         inicio += 1
         fin -= 1
     if inicio == fin:
-        columnas.append([angostas[inicio]])
+        # A lone room too narrow to use stacks with the smallest wide room of the row
+        # (like an en-suite bathroom), when that leaves it deep enough.
+        sola = angostas[inicio]
+        if columnas and sola["area"] / profundidad < ANCHO_MINIMO_HABITABLE:
+            menor = min(range(len(columnas)), key=lambda i: (columnas[i][0]["area"], columnas[i][0]["orden"]))
+            alto = profundidad * sola["area"] / (sola["area"] + columnas[menor][0]["area"])
+            if alto >= ANCHO_MINIMO_HABITABLE:
+                columnas[menor] = [columnas[menor][0], sola]
+                return columnas
+        columnas.append([sola])
     return columnas
 
 
@@ -184,30 +197,61 @@ def _corredores_despues_de(cantidad_filas: int) -> set[int]:
     return corredores
 
 
-def _planificar_filas(
+def _filas_candidatas(
     unidades: list[dict[str, Any]],
     ancho_util: float,
-    fondo_disponible: float,
-    dividir_zonas: bool,
     orden_zonas: tuple[str, ...],
+) -> list[list[list[dict[str, Any]]]]:
+    """Ways to split a floor into rows, from the most to the least preferred.
+
+    Each zone in rows no deeper than PROFUNDIDAD_MAXIMA_FILA; each zone in one row;
+    and compact rows (1, 2 or 3) that keep the zone order but share rows between
+    zones, which suits wide, shallow plots where one row per zone leaves slivers.
+    """
+    por_zona = [[u for u in unidades if u["zona"] == zona] for zona in orden_zonas]
+    por_zona = [grupo for grupo in por_zona if grupo]
+    opciones = [
+        [fila for grupo in por_zona for fila in _filas_de_zona(grupo, ancho_util)],
+        por_zona,
+    ]
+    ordenadas = [u for grupo in por_zona for u in grupo]
+    total = sum(u["area"] for u in ordenadas)
+    for cantidad in range(1, min(3, len(ordenadas)) + 1):
+        filas: list[list[dict[str, Any]]] = [[]]
+        acumulado = 0.0
+        for unidad in ordenadas:
+            limite = total * len(filas) / cantidad
+            if filas[-1] and len(filas) < cantidad and acumulado + unidad["area"] / 2 > limite:
+                filas.append([])
+            filas[-1].append(unidad)
+            acumulado += unidad["area"]
+        opciones.append(filas)
+    unicas = []
+    for filas in opciones:
+        firma = [[u["id"] for u in fila] for fila in filas]
+        if firma not in [[[u["id"] for u in fila] for fila in otra] for otra in unicas]:
+            unicas.append(filas)
+    return unicas
+
+
+def _planificar_filas(
+    filas: list[list[dict[str, Any]]],
+    ancho_util: float,
+    fondo_disponible: float,
     minimo_primera: float = 0.0,
+    con_pasillos: bool = True,
 ) -> tuple[list[list[dict[str, Any]]], list[float], float, set[int]]:
-    """Choose the rows, their depths and the area factor for one floor.
+    """Choose the depths of the given rows and the area factor for one floor.
 
     In order of preference: rows at their preferred depth; shallower rows that use
     more of the width; and, when even full-width rows are too deep, rows squeezed
     in depth only, which shrinks every room's area by the same factor.
 
     The first row is never shallower than ``minimo_primera``, so the first corridor
-    clears the stairs (a deeper row keeps its rooms' areas, only narrower).
+    clears the stairs (a deeper row keeps its rooms' areas, only narrower). Without
+    ``con_pasillos`` the rows open straight onto the hall.
     """
-    filas: list[list[dict[str, Any]]] = []
-    for zona in orden_zonas:
-        de_zona = [unidad for unidad in unidades if unidad["zona"] == zona]
-        if de_zona:
-            filas.extend(_filas_de_zona(de_zona, ancho_util) if dividir_zonas else [de_zona])
-
-    corredores = _corredores_despues_de(len(filas))
+    corredores = _corredores_despues_de(len(filas)) if con_pasillos else set()
     disponible = fondo_disponible - len(corredores) * ANCHO_CIRCULACION
     if disponible <= 0:
         return filas, [], 0.0, corredores
@@ -271,8 +315,10 @@ def _distribuir_planta(
     orden_zonas: tuple[str, ...],
     plazas: int = 0,
     lateral: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
-    """Lay out one floor. Returns its spaces, its parking bays and the area factor.
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float, list[str]]:
+    """Lay out one floor. Returns its spaces, its parking bays, the area factor and
+    the problems of the chosen plan (rooms too narrow or without access; empty
+    when every room is usable and reachable).
 
     Parking bays go in rows across the front (``lateral`` False) or stacked in one
     column along the side opposite the hall (``lateral`` True).
@@ -306,31 +352,67 @@ def _distribuir_planta(
             "etiqueta": f"Estac. {indice + 1}",
         })
 
-    factor = 1.0
-    y = y_inicio
-    if unidades:
-        # Splitting deep zones gives better room shapes but adds corridors; when space
-        # is short, keep whichever option loses less area.
-        # With stairs, the first corridor must share at least PASO_TRAMO_MINIMO of
-        # wall with the hall that starts where the stairs end.
-        minimo_primera = 0.0
-        if con_escalera:
-            minimo_primera = max(0.0, y0 + LARGO_ESCALERA + PASO_TRAMO_MINIMO - c - y_inicio)
-        filas, profundidades, factor, corredores = _planificar_filas(
-            unidades, ancho_util, fondo_disponible, True, orden_zonas, minimo_primera
-        )
-        if factor < 1:
-            alternativa = _planificar_filas(
-                unidades, ancho_util, fondo_disponible, False, orden_zonas, minimo_primera
-            )
-            if alternativa[2] > factor:
-                filas, profundidades, factor, corredores = alternativa
-        if factor < FACTOR_AREA_MINIMO:
-            raise LayoutImposible(
-                f"El área construible de la planta {planta} no alcanza para los espacios asignados "
-                "y sus circulaciones. Reduzca los espacios o páselos a otra planta."
-            )
+    if not unidades:
+        elementos = _construir_planta([], [], 1.0, set(), planta, construible, con_escalera, y_inicio, ancho_util)
+        return elementos, bahias, 1.0, []
 
+    # Candidate plans: each way of splitting the floor into rows (_filas_candidatas),
+    # with corridors between rows or with every row opening straight onto the hall
+    # (only when each row is a single column, so every room touches the hall). Keep
+    # the best one in which every room is usable and reachable: then the one that
+    # loses less area, with corridors, and the most preferred rows.
+    minimo_primera = 0.0
+    if con_escalera:
+        # The first corridor must share PASO_TRAMO_MINIMO of wall with the hall
+        # that starts where the stairs end.
+        minimo_primera = max(0.0, y0 + LARGO_ESCALERA + PASO_TRAMO_MINIMO - c - y_inicio)
+    opciones = []
+    candidatas = _filas_candidatas(unidades, ancho_util, orden_zonas)
+    for con_pasillos, (preferencia, filas_base) in itertools.product((True, False), enumerate(candidatas)):
+        filas, profundidades, factor, corredores = _planificar_filas(
+            filas_base, ancho_util, fondo_disponible, minimo_primera if con_pasillos else 0.0, con_pasillos,
+        )
+        if factor < FACTOR_AREA_MINIMO:
+            continue
+        if not con_pasillos and any(
+            len(_columnas(fila, profundidad / factor)) > 1 for fila, profundidad in zip(filas, profundidades)
+        ):
+            continue
+        try:
+            elementos = _construir_planta(
+                filas, profundidades, factor, corredores, planta, construible, con_escalera, y_inicio, ancho_util
+            )
+        except LayoutImposible:
+            continue
+        problemas = _problemas_planta(elementos, planta)
+        opciones.append(((not problemas, round(factor, 4), con_pasillos, -preferencia), elementos, factor, problemas))
+    if not opciones:
+        raise LayoutImposible(
+            f"El área construible de la planta {planta} no alcanza para los espacios asignados "
+            "y sus circulaciones. Reduzca los espacios o páselos a otra planta."
+        )
+    _, elementos, factor, problemas = max(opciones, key=lambda opcion: opcion[0])
+    return elementos, bahias, factor, problemas
+
+
+def _construir_planta(
+    filas: list[list[dict[str, Any]]],
+    profundidades: list[float],
+    factor: float,
+    corredores: set[int],
+    planta: int,
+    construible: dict[str, float],
+    con_escalera: bool,
+    y_inicio: float,
+    ancho_util: float,
+) -> list[dict[str, Any]]:
+    """Place the planned rows, their corridors, the stairs and the hall of one floor."""
+    c = ANCHO_CIRCULACION
+    x0, y0 = construible["origen_x"], construible["origen_y"]
+    x_recintos = x0 + c
+    elementos: list[dict[str, Any]] = []
+    y = y_inicio
+    if filas:
         ancho_casa = max(
             factor * sum(u["area"] for u in fila) / profundidad
             for fila, profundidad in zip(filas, profundidades)
@@ -373,20 +455,44 @@ def _distribuir_planta(
             f"escalera-p{planta}", "Escalera", "Escalera", planta, _rect(x0, y0, x0 + c, y0 + LARGO_ESCALERA)
         ))
         y_hall = y0 + LARGO_ESCALERA
-        if not unidades:
+        if not filas:
             # A floor with no rooms still gets a landing at the top of the stairs.
             y = min(y_hall + c, y0 + construible["fondo"])
     if y - y_hall > 0.005:
         elementos.append(_circulacion(f"vestibulo-p{planta}", "Vestíbulo", "Vestíbulo", planta, _rect(x0, y_hall, x0 + c, y)))
-    return elementos, bahias, factor
+    return elementos
 
 
-def _preferencia_planta(resultado: tuple[list[dict[str, Any]], list[dict[str, Any]], float]) -> tuple[float, float]:
-    """Rank two layouts of a floor: less area lost first, then less depth used,
-    which leaves a larger strip free at the back for a future extension."""
-    elementos, bahias, factor = resultado
+def _problemas_planta(elementos: list[dict[str, Any]], planta: int) -> list[str]:
+    """Rooms of one floor that are too narrow to use or that its circulation does not
+    reach through the generated doors and passages. Empty when the floor is fine."""
+    problemas = [
+        f"{e['nombre']} ({e['ancho']:.2f} × {e['alto']:.2f} m)"
+        for e in elementos
+        if not e["es_circulacion"] and min(e["ancho"], e["alto"]) < ANCHO_MINIMO_HABITABLE - EPSILON
+    ]
+    puertas, _ = _aberturas_planta(elementos, planta)
+    inicio = next(
+        (e["id"] for e in elementos if e["tipo"] == "Escalera"),
+        next((e["id"] for e in elementos if e["es_circulacion"]), None),
+    )
+    if inicio is None:
+        return problemas + [f"planta {planta} sin circulación"]
+    alcanzados = _alcanzados(_grafo_accesos(elementos, puertas), inicio)
+    problemas += [f"{e['nombre']} sin acceso" for e in elementos if e["id"] not in alcanzados]
+    if planta == 1 and not any(p["principal"] for p in puertas):
+        problemas.append("planta baja sin puerta principal")
+    return problemas
+
+
+def _preferencia_planta(
+    resultado: tuple[list[dict[str, Any]], list[dict[str, Any]], float, list[str]],
+) -> tuple[bool, float, float]:
+    """Rank two layouts of a floor: a valid one first, then less area lost, then less
+    depth used, which leaves a larger strip free at the back for a future extension."""
+    elementos, bahias, factor, problemas = resultado
     fondo_usado = max((e["y"] + e["alto"] for e in elementos + bahias), default=0.0)
-    return round(factor, 4), -round(fondo_usado, 2)
+    return not problemas, round(factor, 4), -round(fondo_usado, 2)
 
 
 def _espejar(elementos: list[dict[str, Any]], construible: dict[str, float]) -> None:
@@ -590,6 +696,72 @@ def recalcular_aberturas(espacios: list[dict[str, Any]]) -> tuple[list[dict[str,
     return puertas, ventanas
 
 
+# --- Access ---------------------------------------------------------------------------
+
+
+def _lados_abertura(abertura: dict[str, Any], espacios: list[dict[str, Any]]) -> tuple[str, str]:
+    """Ids of the spaces on each side of an opening (EXTERIOR when there is none)."""
+    if abertura["orientacion"] == "horizontal":
+        medio = abertura["x"] + abertura["ancho"] / 2
+        puntos = ((medio, abertura["y"] - 0.05), (medio, abertura["y"] + 0.05))
+    else:
+        medio = abertura["y"] + abertura["ancho"] / 2
+        puntos = ((abertura["x"] - 0.05, medio), (abertura["x"] + 0.05, medio))
+    de_planta = [e for e in espacios if int(e.get("planta", 1)) == int(abertura["planta"])]
+    lados = [
+        next(
+            (e["id"] for e in de_planta if e["x"] < x < e["x"] + e["ancho"] and e["y"] < y < e["y"] + e["alto"]),
+            EXTERIOR,
+        )
+        for x, y in puntos
+    ]
+    return lados[0], lados[1]
+
+
+def _grafo_accesos(espacios: list[dict[str, Any]], puertas: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Which spaces connect to which: through doors and passages, the main door from
+    the street, and the stairs between consecutive floors."""
+    vecinos: dict[str, set[str]] = {e["id"]: set() for e in espacios}
+    vecinos[EXTERIOR] = set()
+    for puerta in puertas:
+        a, b = _lados_abertura(puerta, espacios)
+        if a == b or (EXTERIOR in (a, b) and not puerta.get("principal")):
+            continue
+        vecinos[a].add(b)
+        vecinos[b].add(a)
+    escaleras = sorted((e for e in espacios if e.get("tipo") == "Escalera"), key=lambda e: int(e["planta"]))
+    for abajo, arriba in zip(escaleras, escaleras[1:]):
+        vecinos[abajo["id"]].add(arriba["id"])
+        vecinos[arriba["id"]].add(abajo["id"])
+    return vecinos
+
+
+def _alcanzados(vecinos: dict[str, set[str]], inicio: str) -> set[str]:
+    vistos, pendientes = {inicio}, [inicio]
+    while pendientes:
+        for siguiente in vecinos[pendientes.pop()] - vistos:
+            vistos.add(siguiente)
+            pendientes.append(siguiente)
+    return vistos
+
+
+def validar_accesos(espacios: list[dict[str, Any]], puertas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Conflicts when a space cannot be reached from the main door through the doors,
+    passages and stairs, or when there is no main door. Empty when every space is
+    reachable. The controller runs it before storing any version."""
+    if not any(puerta.get("principal") for puerta in puertas):
+        return [{"tipo": "SIN_ENTRADA", "mensaje": "La distribución no tiene puerta principal."}]
+    alcanzados = _alcanzados(_grafo_accesos(espacios, puertas), EXTERIOR)
+    return [
+        {
+            "tipo": "SIN_ACCESO", "espacio_id": e["id"], "nombre": e.get("nombre", e["id"]),
+            "mensaje": f"'{e.get('nombre', e['id'])}' (planta {int(e.get('planta', 1))}) no tiene acceso desde la entrada.",
+        }
+        for e in espacios
+        if e["id"] not in alcanzados
+    ]
+
+
 # --- Validation and balance ---------------------------------------------------------
 
 
@@ -599,16 +771,21 @@ def validar_geometria(
     fondo: float,
     retiro: float,
 ) -> list[dict[str, Any]]:
-    """Conflicts in a layout: rooms outside the setbacks, too small, or overlapping
-    another room on the same floor (tolerance EPSILON). Empty when it is valid."""
+    """Conflicts in a layout: rooms outside the setbacks, narrower than
+    ANCHO_MINIMO_HABITABLE, or overlapping another room on the same floor
+    (tolerance EPSILON). Empty when it is valid."""
     conflictos: list[dict[str, Any]] = []
     for espacio in espacios:
         x, y, ancho, alto = float(espacio["x"]), float(espacio["y"]), float(espacio["ancho"]), float(espacio["alto"])
         nombre = espacio.get("nombre", espacio["id"])
-        if ancho <= 0.4 or alto <= 0.4:
+        minimo = 0.4 if espacio.get("es_circulacion") else ANCHO_MINIMO_HABITABLE
+        if min(ancho, alto) < minimo - EPSILON:
             conflictos.append({
                 "tipo": "DIMENSION_INVALIDA", "espacio_id": espacio["id"], "nombre": nombre,
-                "mensaje": f"'{nombre}' tiene dimensiones demasiado pequeñas ({ancho:.2f} × {alto:.2f} m).",
+                "mensaje": (
+                    f"'{nombre}' tiene dimensiones demasiado pequeñas ({ancho:.2f} × {alto:.2f} m); "
+                    f"su lado menor debe medir al menos {minimo:.2f} m."
+                ),
             })
         if (
             x < retiro - EPSILON or y < retiro - EPSILON
@@ -745,7 +922,13 @@ def generar_geometria_2d(
                 raise
             if resultado is None or _preferencia_planta(intento) > _preferencia_planta(resultado):
                 resultado = intento
-        elementos_planta, bahias_planta, factor = resultado
+        elementos_planta, bahias_planta, factor, problemas = resultado
+        if problemas:
+            raise LayoutImposible(
+                f"No se pudo distribuir la planta {planta} con acceso a todos sus espacios "
+                f"({', '.join(problemas)}): el área construible no alcanza para esos espacios y sus "
+                "circulaciones. Reduzca los espacios, páselos a otra planta o amplíe el terreno."
+            )
         elementos.extend(elementos_planta)
         bahias.extend(bahias_planta)
         factores.append(factor)
@@ -769,6 +952,12 @@ def generar_geometria_2d(
             advertencias.append("No queda espacio libre en planta baja para reservar una ampliación futura.")
 
     puertas, ventanas = recalcular_aberturas(elementos)
+    sin_acceso = validar_accesos(elementos, puertas)
+    if sin_acceso:
+        raise LayoutImposible(
+            "No se pudo dar acceso desde la entrada a todos los espacios: "
+            + " ".join(conflicto["mensaje"] for conflicto in sin_acceso)
+        )
     area_construible_planta = round(
         TerrenoController.calcular_area_construible(frente, fondo, area_total, retiro), 2
     )
