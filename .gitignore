@@ -5,3 +5,6 @@ __pycache__/
 /artemus.db-wal
 /.coverage
 /exports/
+/spaceplanner.db
+/spaceplanner.db-shm
+/spaceplanner.db-wal
