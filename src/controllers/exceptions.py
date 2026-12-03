@@ -1,18 +1,36 @@
 """Domain errors raised by the controllers and mapped to HTTP codes by the view."""
 
 from collections.abc import Mapping
+from typing import Any
 
 
 class ErrorValidacion(Exception):
-    """Request data or registration values did not pass validation."""
+    """Request data or registration values did not pass validation (HTTP 400).
+
+    ``campos`` maps a field to its message; ``detalles`` carries any other
+    structured data for the client, such as the list of pending requirements.
+    """
 
     def __init__(
         self,
         mensaje: str,
         campos: Mapping[str, str] | None = None,
+        detalles: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(mensaje)
         self.campos = dict(campos) if campos is not None else None
+        self.detalles = dict(detalles) if detalles is not None else None
+
+
+class ErrorNegocio(Exception):
+    """The data is valid but a business rule forbids the action (HTTP 422).
+
+    For example, generating a proposal whose rooms exceed the buildable area.
+    """
+
+    def __init__(self, mensaje: str, detalles: Mapping[str, Any] | None = None) -> None:
+        super().__init__(mensaje)
+        self.detalles = dict(detalles) if detalles is not None else None
 
 
 class ErrorAutenticacion(Exception):

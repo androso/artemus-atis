@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import type { ArtemusProject } from '../types/artemus';
 import EspaciosPanel from './EspaciosPanel';
 import PreferenciasPanel from './PreferenciasPanel';
+import PropuestaPanel from './PropuestaPanel';
 import TerrenoForm from './TerrenoForm';
 
 interface ArtemusProjectPanelProps {
@@ -17,12 +18,18 @@ const STAGES = [
   { id: 'espacios', label: '2. Espacios', enabled: true },
   { id: 'preferencias', label: '3. Preferencias', enabled: true },
   { id: 'resumen', label: '4. Resumen', enabled: false },
-  { id: 'propuesta', label: '5. Propuesta 2D', enabled: false },
+  { id: 'propuesta', label: '5. Propuesta 2D', enabled: true },
   { id: 'revision', label: '6. Revisión', enabled: false },
 ] as const;
 
+type EnabledStage = Extract<(typeof STAGES)[number], { enabled: true }>['id'];
+
+function isEnabledStage(id: (typeof STAGES)[number]['id']): id is EnabledStage {
+  return STAGES.some((stage) => stage.id === id && stage.enabled);
+}
+
 export default function ArtemusProjectPanel({ project, readOnly, onBack }: ArtemusProjectPanelProps) {
-  const [activeStage, setActiveStage] = useState<'terreno' | 'espacios' | 'preferencias'>('terreno');
+  const [activeStage, setActiveStage] = useState<EnabledStage>('terreno');
 
   return (
     <section className="workspace-card" aria-labelledby="project-title">
@@ -46,7 +53,7 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack }: Artem
             disabled={!stage.enabled}
             title={stage.enabled ? undefined : 'Disponible próximamente'}
             onClick={() => {
-              if (stage.id === 'terreno' || stage.id === 'espacios' || stage.id === 'preferencias') {
+              if (isEnabledStage(stage.id)) {
                 setActiveStage(stage.id);
               }
             }}
@@ -56,11 +63,10 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack }: Artem
         ))}
       </nav>
 
-      {activeStage === 'terreno'
-        ? <TerrenoForm project={project} readOnly={readOnly} />
-        : activeStage === 'espacios'
-          ? <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />
-          : <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly} />}
+      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly} />}
+      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />}
+      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly} />}
+      {activeStage === 'propuesta' && <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} />}
     </section>
   );
 }

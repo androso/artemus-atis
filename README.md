@@ -59,6 +59,41 @@ Reglas del terreno:
 
 Los errores de validación responden 400 con el detalle de cada campo en `campos`.
 
+### API de propuesta conceptual 2D (US-05)
+
+La propuesta se genera con los datos guardados del proyecto: terreno, espacios y preferencias. El cuerpo del `POST` va vacío (o `{}`).
+
+| Método y ruta | Resultado |
+|---|---|
+| `GET /api/proyectos/<id>/propuesta` | Devuelve la `propuesta` (o `null`), todas las `versiones` (la más reciente primero, cada una con su `geometria` y `es_activa`), la `version_activa` y los `pendientes`. |
+| `POST /api/proyectos/<id>/propuesta/generar` | Genera la siguiente versión (`v1.0`, `v2.0`, …) y responde 201. Solo para el propietario. |
+
+Reglas de la generación (`src/controllers/propuesta_controller.py`). Todo ocurre en una sola transacción: si una regla falla, se hace rollback y no queda escrita ninguna propuesta, versión ni cambio de estado.
+
+- Requisitos: terreno, preferencias de vivienda, al menos un espacio de la zona social, un dormitorio y un baño. Si falta algo responde 400 con la lista en `detalles.pendientes`; el `GET` devuelve esa misma lista en `pendientes`.
+- Cada espacio debe cumplir su área mínima habitable del catálogo (400).
+- Sobreocupación: si el área solicitada supera el área construible total (`area_construible_planta × numero_plantas`), responde 422 con `area_solicitada`, `area_construible_total` y `exceso_m2` en `detalles`.
+- Al generar, la propuesta queda en `BORRADOR`, las versiones en `BORRADOR` anteriores pasan a `OBSOLETA` (una `ACEPTADA` no cambia) y el proyecto pasa a `CON_PROPUESTA`.
+- La versión activa es la `ACEPTADA`, o la más reciente si no hay ninguna.
+- Una versión no se puede modificar: un trigger de la base de datos rechaza cualquier cambio salvo el de `estado` (para US-07).
+
+Cómo se distribuye cada planta (`src/controllers/layout_engine.py`, funciones puras):
+
+- Las medidas están en metros. `x` recorre el frente y `y` va de la calle (0) al fondo.
+- Se generan todas las plantas de `1` a `numero_plantas`. Cada recinto va en su `planta_preferida` (la distribución por niveles de US-04). Una planta sin recintos conserva la escalera y un descanso. Si hay más de una planta, la escalera ocupa las mismas coordenadas en todas.
+- Los recintos se ordenan en filas por zona desde la calle. Un vestíbulo recorre un costado y los pasillos separan las filas, así que cada fila da a un pasillo.
+- Para cada planta el motor prueba varios planes: filas por zona, una fila por zona o pocas filas compactas, con y sin pasillos. Se queda con el plan válido que conserva más área: todos los recintos miden al menos 0,9 m de lado y tienen acceso. Si ningún plan es válido, la API responde 422. Un recinto que sola sería una franja angosta se apila con otro de su fila, como un baño en suite.
+- Cada regeneración usa la siguiente variante (`variante = número de versión − 1`): alterna el orden de las zonas servicio/privada y el lado del vestíbulo, así que dos versiones con los mismos datos no son iguales.
+- Los `estacionamientos` de las preferencias se ubican en planta baja (frente a la vivienda o en una columna lateral, la opción que reduzca menos los recintos), salvo que ya exista una Cochera entre los espacios.
+- Con `ampliacion`, `zona_ampliacion` reserva la franja libre más grande de la planta baja; si no queda espacio, se agrega una advertencia.
+- Si el área solicitada cabe en el área construible pero no queda lugar para pasillos, todos los recintos de la planta se reducen en la misma proporción y una advertencia lo indica (`factor_escala`). Si tendrían que quedar por debajo del 25 % de su área, la API responde 422.
+- `puertas` tiene dos tipos. `tipo: 'paso'` es un vano sin hoja en cada muro donde se tocan dos piezas de circulación (vestíbulo, pasillos y escalera), así que forman una sola red. `tipo: 'puerta'` une cada recinto con la circulación, o con un recinto que ya tiene acceso. La puerta `principal` va en un muro exterior de la circulación (o de un recinto social), el más cercano a la calle. Desde ella se llega a todos los espacios de todas las plantas, pasando por la escalera. `ventanas` se ubican en los muros exteriores.
+- `validar_geometria` comprueba que ningún recinto salga del área construible ni se solape con otro de la misma planta (tolerancia de 2 cm), y que cada recinto mida al menos 0,9 m de lado (`DIMENSION_INVALIDA`).
+- `validar_accesos` recorre las puertas y los vanos desde la puerta principal, y pasa de una planta a otra por la escalera. Devuelve `SIN_ENTRADA` si no hay puerta principal y `SIN_ACCESO` por cada espacio al que no se llega. Antes de guardar, el controlador ejecuta las dos validaciones sobre cada distribución generada. Si alguna falla, responde 422 con los conflictos en `detalles.conflictos` y no guarda nada.
+- `balance_areas` compara el área solicitada con la obtenida de cada recinto y suma la circulación.
+
+El frontend convierte una versión al formato de plano de SpacePlanner 2D con `artemusVersionToSpacePlan` (`frontend/src/utils/artemusToPlan.ts`, tipos en `frontend/src/types/plan.ts`): centímetros, una `Floor` por planta, muros compartidos sin duplicar y puertas, vanos (`passthrough`) y ventanas alojados en su muro. La pestaña Propuesta 2D lo descarga en JSON con **Exportar a SpacePlanner 2D**, hasta que el editor (US-12) esté en `main`.
+
 ### Agregar tablas a la base de datos
 
 Cada módulo de `src/models/` define sus tablas en una constante `ESQUEMA_SQL`. Para agregar tablas nuevas, define esa constante en el DAO y agrega el nombre del módulo al final de `MODULOS_ESQUEMA` en `src/models/conexion.py`. `ConexionBD` crea las tablas en ese orden, así que un módulo debe ir después de los módulos cuyas tablas referencia.

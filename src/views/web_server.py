@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from src.bootstrap import ArtemusAppContext, crear_aplicacion, poblar_datos_demo
 from src.controllers.exceptions import (
     ErrorAutenticacion,
+    ErrorNegocio,
     ErrorNoEncontrado,
     ErrorPermiso,
     ErrorValidacion,
@@ -29,6 +30,9 @@ RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
+RUTA_PROPUESTA = re.compile(
+    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?P<generar>/generar)?"
+)
 MAX_BODY_BYTES = 32 * 1024
 DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
@@ -228,8 +232,33 @@ def create_server(
             return sesion["usuario"]
 
         def _dispatch_proyectos(self, method: str, path: str) -> None:
-            """Routes under /api/proyectos (US-02/US-03). Domain errors reach _dispatch."""
+            """Routes under /api/proyectos (US-02 to US-05). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
+
+            match_propuesta = RUTA_PROPUESTA.fullmatch(path)
+            if match_propuesta is not None:
+                proyecto_id = match_propuesta["proyecto_id"]
+                generar = match_propuesta["generar"] is not None
+                frm_generador = self._server.context.frm_generador_layout
+                if not generar and method == "GET":
+                    result = frm_generador.listar_versiones(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+                if generar and method == "POST":
+                    # Generation reads everything from the stored project: the body is empty or {}.
+                    if not self._check_mutation(permit_empty_body=True):
+                        return
+                    payload = self._read_json(permit_empty_body=True)
+                    if self.headers.get("Content-Length", "0") != "0" and payload is None:
+                        return
+                    if payload not in (None, {}):
+                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de la generación debe estar vacío.")
+                        return
+                    result = frm_generador.generar_layout(self._usuario_actual(), proyecto_id)
+                    self._send_json(HTTPStatus.CREATED, result)
+                    return
+                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                return
 
             match_preferencias = RUTA_PREFERENCIAS.fullmatch(path)
             if match_preferencias is not None:
@@ -429,7 +458,14 @@ def create_server(
                 payload: dict[str, object] = {"ok": False, "error": str(exc)}
                 if exc.campos:
                     payload["campos"] = exc.campos
+                if exc.detalles:
+                    payload["detalles"] = exc.detalles
                 self._send_json(HTTPStatus.BAD_REQUEST, payload)
+            except ErrorNegocio as exc:
+                payload = {"ok": False, "error": str(exc)}
+                if exc.detalles:
+                    payload["detalles"] = exc.detalles
+                self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
             except Exception:
                 self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Error interno del servidor.")
 
