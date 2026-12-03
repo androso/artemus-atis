@@ -1,38 +1,65 @@
-"""Persistence for immutable technical reviews."""
+"""DAO para la tabla revisiones_tecnicas."""
 
-ESQUEMA_SQL = """
-CREATE TABLE IF NOT EXISTS revisiones_tecnicas (
-    revision_id TEXT PRIMARY KEY,
-    version_id TEXT NOT NULL REFERENCES versiones_layout(version_id) ON DELETE CASCADE,
-    arquitecto_id TEXT NOT NULL REFERENCES usuarios(usuario_id),
-    decision TEXT NOT NULL CHECK(decision IN ('APROBADO', 'REQUIERE_AJUSTES')),
-    comentarios_tecnicos TEXT NOT NULL,
-    fecha_revision TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_revisiones_version ON revisiones_tecnicas(version_id);
-"""
+from __future__ import annotations
+
+from typing import Any
+
+from .conexion import ConexionBD
 
 
 class RevisionDAO:
-    def __init__(self, conexion_bd):
+    """Ejecuta operaciones SQL sobre la tabla revisiones_tecnicas."""
+
+    def __init__(self, conexion_bd: ConexionBD) -> None:
         self._bd = conexion_bd
 
-    def crear(self, revision_id, version_id, arquitecto_id, decision, comentarios_tecnicos, fecha_revision) -> dict:
-        datos = dict(revision_id=revision_id, version_id=version_id, arquitecto_id=arquitecto_id,
-                     decision=decision, comentarios_tecnicos=comentarios_tecnicos, fecha_revision=fecha_revision)
-        with self._bd.bloqueo:
-            self._bd.obtener_conexion().execute(
-                "INSERT INTO revisiones_tecnicas VALUES (?, ?, ?, ?, ?, ?)", tuple(datos.values()))
-        return datos
+    def crear(
+        self,
+        revision_id: str,
+        version_id: str,
+        arquitecto_id: str,
+        decision: str,
+        comentarios_tecnicos: str,
+        fecha_revision: str,
+    ) -> dict[str, Any]:
+        conn = self._bd.obtener_conexion()
+        conn.execute(
+            """
+            INSERT INTO revisiones_tecnicas
+                (id, version_id, arquitecto_id, decision, comentarios_tecnicos, fecha_revision)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (revision_id, version_id, arquitecto_id, decision, comentarios_tecnicos, fecha_revision),
+        )
+        row = conn.execute(
+            """
+            SELECT r.id, r.version_id, r.arquitecto_id, r.decision,
+                   r.comentarios_tecnicos, r.fecha_revision,
+                   u.nombre_completo AS arquitecto_nombre,
+                   u.correo AS arquitecto_correo
+            FROM revisiones_tecnicas r
+            JOIN usuarios u ON u.id = r.arquitecto_id
+            WHERE r.id = ?
+            """,
+            (revision_id,),
+        ).fetchone()
+        return dict(row)
 
-    def listar_por_proyecto(self, proyecto_id) -> list[dict]:
-        with self._bd.bloqueo:
-            rows = self._bd.obtener_conexion().execute("""
-                SELECT r.*, u.nombre_completo AS arquitecto_nombre
-                FROM revisiones_tecnicas r
-                JOIN versiones_layout v ON v.version_id = r.version_id
-                JOIN propuestas p ON p.propuesta_id = v.propuesta_id
-                JOIN usuarios u ON u.usuario_id = r.arquitecto_id
-                WHERE p.proyecto_id = ? ORDER BY r.fecha_revision DESC, r.revision_id DESC
-            """, (proyecto_id,)).fetchall()
-        return [dict(row) for row in rows]
+    def listar_por_proyecto(self, proyecto_id: str) -> list[dict[str, Any]]:
+        conn = self._bd.obtener_conexion()
+        rows = conn.execute(
+            """
+            SELECT r.id, r.version_id, v.numero AS version_numero,
+                   r.arquitecto_id, r.decision, r.comentarios_tecnicos, r.fecha_revision,
+                   u.nombre_completo AS arquitecto_nombre,
+                   u.correo AS arquitecto_correo
+            FROM revisiones_tecnicas r
+            JOIN versiones_layout v ON v.id = r.version_id
+            JOIN propuestas pr ON pr.id = v.propuesta_id
+            JOIN usuarios u ON u.id = r.arquitecto_id
+            WHERE pr.proyecto_id = ?
+            ORDER BY r.fecha_revision DESC
+            """,
+            (proyecto_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]

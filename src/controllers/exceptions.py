@@ -1,54 +1,50 @@
-"""Domain errors raised by the controllers and mapped to HTTP codes by the view."""
+"""Excepciones de dominio para la capa lógica de Artemus App."""
 
-from collections.abc import Mapping
-from typing import Any
+from __future__ import annotations
+
+from typing import Any, Optional
 
 
-class ErrorValidacion(Exception):
-    """Request data or registration values did not pass validation (HTTP 400).
+class ErrorArtemus(Exception):
+    """Error base de dominio."""
 
-    ``campos`` maps a field to its message; ``detalles`` carries any other
-    structured data for the client, such as the list of pending requirements.
-    """
+    status_code: int = 400
 
     def __init__(
         self,
         mensaje: str,
-        campos: Mapping[str, str] | None = None,
-        detalles: Mapping[str, Any] | None = None,
+        errores_campos: Optional[dict[str, str]] = None,
+        detalles: Optional[dict[str, Any]] = None,
     ) -> None:
         super().__init__(mensaje)
-        self.campos = dict(campos) if campos is not None else None
-        self.errores_campos = self.campos
-        self.detalles = dict(detalles) if detalles is not None else None
+        self.mensaje = mensaje
+        self.errores_campos = errores_campos or {}
+        self.detalles = detalles or {}
+
+    def a_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"ok": False, "error": self.mensaje}
+        if self.errores_campos:
+            payload["errores_campos"] = self.errores_campos
+        if self.detalles:
+            payload["detalles"] = self.detalles
+        return payload
 
 
-class ErrorNegocio(Exception):
-    """The data is valid but a business rule forbids the action (HTTP 422).
-
-    For example, generating a proposal whose rooms exceed the buildable area.
-    """
-
-    def __init__(self, mensaje: str, detalles: Mapping[str, Any] | None = None) -> None:
-        super().__init__(mensaje)
-        self.detalles = dict(detalles) if detalles is not None else None
+class ErrorValidacion(ErrorArtemus):
+    status_code = 400
 
 
-class ErrorConflictoPlan(Exception):
-    """A newer saved revision exists for the plan."""
+class ErrorAutenticacion(ErrorArtemus):
+    status_code = 401
 
 
-class ErrorAutenticacion(Exception):
-    """Credentials or an existing session are invalid."""
+class ErrorAutorizacion(ErrorArtemus):
+    status_code = 403
 
 
-class ErrorPermiso(Exception):
-    """The signed-in user may not perform this action on the resource."""
+class ErrorNoEncontrado(ErrorArtemus):
+    status_code = 404
 
 
-class ErrorNoEncontrado(Exception):
-    """The resource does not exist or is not visible to the signed-in user."""
-
-
-class ErrorAutorizacion(ErrorPermiso):
-    """The current role cannot issue technical verdicts (HTTP 403)."""
+class ErrorNegocio(ErrorArtemus):
+    status_code = 422

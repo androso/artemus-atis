@@ -1,27 +1,22 @@
-"""Business rules for the spaces required by a residential project (US-03)."""
+"""Controlador de espacios y habitaciones requeridas (US-03)."""
 
 from __future__ import annotations
 
-import math
-import re
 import uuid
 from typing import Any
 
 from src.models.conexion import ConexionBD
 from src.models.espacio_dao import EspacioDAO
 from src.models.preferencias_dao import PreferenciasDAO
+from src.models.proyecto_dao import ProyectoDAO
 from src.models.terreno_dao import TerrenoDAO
 
 from .exceptions import ErrorNoEncontrado, ErrorValidacion
-from .proyecto_controller import ProyectoController
 from .terreno_controller import TerrenoController
 
-
 ZONAS_VALIDAS = {"social", "privada", "servicio"}
-AREA_MINIMA_PERSONALIZADA = 2.0
-AREA_MAXIMA_ESPACIO = 1_000_000.0
-MAX_CARACTERES_TIPO = 80
 
+# Catálogo oficial de espacios zonificados con áreas mínimas reglamentarias (m²)
 CATALOGO_ESPACIOS: list[dict[str, Any]] = [
     {"tipo": "Sala", "zona": "social", "area_minima": 12.0, "area_sugerida": 18.0},
     {"tipo": "Comedor", "zona": "social", "area_minima": 9.0, "area_sugerida": 14.0},
@@ -40,55 +35,19 @@ CATALOGO_ESPACIOS: list[dict[str, Any]] = [
     {"tipo": "Cochera", "zona": "servicio", "area_minima": 12.5, "area_sugerida": 18.0},
 ]
 
-_CATALOGO_POR_TIPO = {item["tipo"].casefold(): item for item in CATALOGO_ESPACIOS}
-
-
-def _a_numero(valor: Any) -> float | None:
-    if isinstance(valor, bool):
-        return None
-    if isinstance(valor, (int, float)):
-        try:
-            numero = float(valor)
-        except OverflowError:
-            return None
-    elif isinstance(valor, str) and valor.strip():
-        try:
-            numero = float(valor.strip())
-        except ValueError:
-            return None
-    else:
-        return None
-    return numero if math.isfinite(numero) else None
-
-
-def _a_entero(valor: Any) -> int | None:
-    if isinstance(valor, bool):
-        return None
-    if isinstance(valor, int):
-        return valor
-    if isinstance(valor, float):
-        return int(valor) if math.isfinite(valor) and valor.is_integer() else None
-    if isinstance(valor, str) and re.fullmatch(r"[+-]?\d+", valor.strip()):
-        try:
-            return int(valor.strip())
-        except ValueError:
-            return None
-    return None
+_MINIMOS_POR_TIPO = {item["tipo"].lower(): item["area_minima"] for item in CATALOGO_ESPACIOS}
+AREA_MINIMA_PERSONALIZADA = 2.0
 
 
 class EspacioController:
-    """Validates space requirements, enforces access, and reports area balance."""
+    """Gestiona catálogo zonificado, CRUD de espacios, mínimos habitables y balance construible."""
 
-    def __init__(
-        self,
-        conexion_bd: ConexionBD,
-        proyecto_controller: ProyectoController | None = None,
-    ) -> None:
+    def __init__(self, conexion_bd: ConexionBD) -> None:
         self._bd = conexion_bd
-        self._espacios = EspacioDAO(conexion_bd)
-        self._preferencias = PreferenciasDAO(conexion_bd)
-        self._terrenos = TerrenoDAO(conexion_bd)
-        self._proyectos = proyecto_controller or ProyectoController(conexion_bd)
+        self._espacio_dao = EspacioDAO(conexion_bd)
+        self._terreno_dao = TerrenoDAO(conexion_bd)
+        self._preferencias_dao = PreferenciasDAO(conexion_bd)
+        self._proyecto_dao = ProyectoDAO(conexion_bd)
 
     @staticmethod
     def obtener_catalogo() -> list[dict[str, Any]]:
@@ -96,10 +55,9 @@ class EspacioController:
 
     @staticmethod
     def obtener_area_minima(tipo: str) -> float:
-        clave = tipo.strip().casefold()
-        item = _CATALOGO_POR_TIPO.get(clave)
-        if item is not None:
-            return item["area_minima"]
+        clave = tipo.strip().lower()
+        if clave in _MINIMOS_POR_TIPO:
+            return _MINIMOS_POR_TIPO[clave]
         if "dormitorio principal" in clave:
             return 9.0
         if "dormitorio" in clave or "habitaci" in clave or "cuarto" in clave:
@@ -120,199 +78,194 @@ class EspacioController:
         zona: Any,
         cantidad: Any,
         area_deseada: Any,
-        es_personalizado: Any,
-        planta_preferida: Any,
-        maximo_nivel: int = 3,
-    ) -> tuple[str, str, int, float, bool, int]:
+        planta_preferida: Any = 1,
+    ) -> tuple[str, str, int, float, int]:
         errores: dict[str, str] = {}
+        tipo_limpio = str(tipo or "").strip()
+        zona_limpia = str(zona or "").strip().lower()
 
-        if isinstance(tipo, str):
-            tipo_limpio = tipo.strip()
-        else:
-            tipo_limpio = ""
-        if not tipo_limpio:
-            errores["tipo"] = "Ingrese el nombre del espacio."
-        elif len(tipo_limpio) > MAX_CARACTERES_TIPO:
-            errores["tipo"] = f"El nombre del espacio no puede superar {MAX_CARACTERES_TIPO} caracteres."
-
-        zona_limpia = zona.strip().lower() if isinstance(zona, str) else ""
+        if len(tipo_limpio) < 2:
+            errores["tipo"] = "Debe indicar un nombre válido para el espacio (mínimo 2 caracteres)."
         if zona_limpia not in ZONAS_VALIDAS:
             errores["zona"] = "La zona debe ser social, privada o servicio."
 
-        cantidad_valor = _a_entero(cantidad)
-        if cantidad_valor is None or not 1 <= cantidad_valor <= 10:
-            errores["cantidad"] = "La cantidad debe ser un entero entre 1 y 10."
+        try:
+            cant_val = int(cantidad)
+            if cant_val < 1 or cant_val > 20:
+                errores["cantidad"] = "La cantidad debe ser un entero entre 1 y 20."
+        except (TypeError, ValueError):
+            cant_val = 0
+            errores["cantidad"] = "La cantidad debe ser un número entero positivo."
 
-        area_valor = _a_numero(area_deseada)
-        if area_valor is None:
-            errores["area_deseada"] = "Ingrese un área numérica y finita."
-        elif area_valor > AREA_MAXIMA_ESPACIO:
-            errores["area_deseada"] = f"El área deseada no puede superar {AREA_MAXIMA_ESPACIO:g} m²."
+        try:
+            area_val = float(area_deseada)
+            if area_val <= 0:
+                errores["area_deseada"] = "El área deseada debe ser mayor que cero."
+        except (TypeError, ValueError):
+            area_val = 0.0
+            errores["area_deseada"] = "El área deseada debe ser un valor numérico."
 
-        if not isinstance(es_personalizado, bool):
-            errores["es_personalizado"] = "Indique si el espacio es personalizado."
-            personalizado_valor = False
-        else:
-            personalizado_valor = es_personalizado
+        try:
+            planta_val = int(planta_preferida if planta_preferida not in (None, "") else 1)
+            if planta_val < 1 or planta_val > 3:
+                errores["planta_preferida"] = "La planta preferida debe estar entre 1 y 3."
+        except (TypeError, ValueError):
+            planta_val = 1
+            errores["planta_preferida"] = "La planta preferida debe ser un número entero (1 a 3)."
 
-        planta_valor = _a_entero(planta_preferida)
-        if planta_valor is None or not 1 <= planta_valor <= maximo_nivel:
-            errores["planta_preferida"] = f"La planta preferida debe ser un entero entre 1 y {maximo_nivel}."
-
-        catalogo = _CATALOGO_POR_TIPO.get(tipo_limpio.casefold()) if tipo_limpio else None
-        if catalogo is not None:
-            tipo_limpio = catalogo["tipo"]
-            if zona_limpia in ZONAS_VALIDAS and zona_limpia != catalogo["zona"]:
-                errores["zona"] = f"{tipo_limpio} pertenece a la zona {catalogo['zona']}."
-        elif tipo_limpio:
-            # Un nombre fuera del catálogo representa un espacio personalizado.
-            personalizado_valor = True
-
-        area_guardada = round(area_valor, 2) if area_valor is not None else None
-        if area_guardada is not None and area_guardada <= AREA_MAXIMA_ESPACIO and tipo_limpio:
-            area_minima = self.obtener_area_minima(tipo_limpio)
-            if area_guardada < area_minima:
+        if tipo_limpio and area_val > 0:
+            minimo = self.obtener_area_minima(tipo_limpio)
+            if area_val < minimo:
                 errores["area_deseada"] = (
-                    f"{tipo_limpio} requiere un área mínima de {area_minima:g} m²."
+                    f"El espacio '{tipo_limpio}' requiere un área mínima habitable de {minimo:.1f} m²."
                 )
 
         if errores:
-            raise ErrorValidacion("Revise los datos del espacio.", campos=errores)
-
-        return (
-            tipo_limpio,
-            zona_limpia,
-            cantidad_valor,  # type: ignore[return-value]
-            area_guardada,  # type: ignore[arg-type]
-            personalizado_valor,
-            planta_valor,  # type: ignore[return-value]
-        )
-
-    def _verificar_proyecto(self, proyecto_id: str, usuario: dict[str, Any], solo_propietario: bool = False) -> None:
-        self._proyectos.verificar_acceso(proyecto_id, usuario, solo_propietario=solo_propietario)
-
-    def _obtener_respuesta(self, proyecto_id: str) -> dict[str, Any]:
-        espacios = self._espacios.listar_por_proyecto(proyecto_id)
-        area_total_solicitada = round(
-            sum(espacio["cantidad"] * espacio["area_deseada"] for espacio in espacios),
-            2,
-        )
-        terreno = self._terrenos.obtener_por_proyecto(proyecto_id)
-        area_maxima_construible: float | None = None
-        exceso_m2 = 0.0
-        sobreocupacion = False
-        advertencia: str | None = None
-
-        if terreno is not None:
-            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
-            numero_plantas = preferencias["numero_plantas"] if preferencias is not None else 1
-            area_maxima_construible = round(
-                TerrenoController.calcular_area_construible(
-                    terreno["frente"],
-                    terreno["fondo"],
-                    terreno["area_total"],
-                    terreno["retiro"],
-                ) * numero_plantas,
-                2,
+            raise ErrorValidacion(
+                "El espacio no cumple las reglas mínimas habitables.",
+                errores_campos=errores,
             )
-            if area_total_solicitada > area_maxima_construible:
-                sobreocupacion = True
-                exceso_m2 = round(area_total_solicitada - area_maxima_construible, 2)
-                advertencia = (
-                    f"Las áreas solicitadas superan el área máxima construible por {exceso_m2:.2f} m²."
+
+        return tipo_limpio, zona_limpia, cant_val, round(area_val, 2), planta_val
+
+    def evaluar_ocupacion(self, proyecto_id: str) -> dict[str, Any]:
+        espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
+        terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
+        preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
+
+        area_solicitada_total = round(
+            sum(e["cantidad"] * e["area_deseada"] for e in espacios), 2
+        )
+        numero_plantas = preferencias["numero_plantas"] if preferencias else 1
+
+        area_construible_planta = None
+        area_construible_total = None
+        exceso_m2 = 0.0
+        advertencias: list[str] = []
+
+        if terreno:
+            area_construible_planta = TerrenoController.calcular_area_construible(
+                terreno["frente"], terreno["fondo"], terreno["retiro"]
+            )
+            area_construible_total = round(area_construible_planta * numero_plantas, 2)
+            if area_solicitada_total > area_construible_total:
+                exceso_m2 = round(area_solicitada_total - area_construible_total, 2)
+                advertencias.append(
+                    f"Sobreocupación detectada: las áreas solicitadas ({area_solicitada_total:.2f} m²) "
+                    f"superan el área máxima construible ({area_construible_total:.2f} m²) "
+                    f"en {exceso_m2:.2f} m²."
                 )
 
+        return {
+            "area_solicitada_total": area_solicitada_total,
+            "area_construible_planta": area_construible_planta,
+            "area_construible_total": area_construible_total,
+            "numero_plantas": numero_plantas,
+            "exceso_m2": exceso_m2,
+            "sobreocupado": exceso_m2 > 0,
+            "advertencias": advertencias,
+        }
+
+    def listar_espacios(self, proyecto_id: str) -> dict[str, Any]:
+        if not self._proyecto_dao.obtener_por_id(proyecto_id):
+            raise ErrorNoEncontrado("Proyecto no encontrado.")
+        espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
+        ocupacion = self.evaluar_ocupacion(proyecto_id)
         return {
             "ok": True,
             "espacios": espacios,
             "catalogo": self.obtener_catalogo(),
-            "area_total_solicitada": area_total_solicitada,
-            "area_maxima_construible": area_maxima_construible,
-            "sobreocupacion": sobreocupacion,
-            "exceso_m2": exceso_m2,
-            "advertencia": advertencia,
+            "ocupacion": ocupacion,
+            "advertencias": ocupacion["advertencias"],
         }
-
-    def listar_espacios(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
-        with self._bd.bloqueo:
-            self._verificar_proyecto(proyecto_id, usuario)
-            return self._obtener_respuesta(proyecto_id)
 
     def agregar_espacio(
         self,
         proyecto_id: str,
-        usuario: dict[str, Any],
         tipo: Any,
         zona: Any,
         cantidad: Any,
         area_deseada: Any,
-        es_personalizado: Any = False,
+        es_personalizado: bool = False,
         planta_preferida: Any = 1,
     ) -> dict[str, Any]:
+        if not self._proyecto_dao.obtener_por_id(proyecto_id):
+            raise ErrorNoEncontrado("Proyecto no encontrado.")
+
+        tipo_v, zona_v, cant_v, area_v, planta_v = self._validar_datos_espacio(
+            tipo, zona, cantidad, area_deseada, planta_preferida
+        )
+        en_catalogo = tipo_v.lower() in _MINIMOS_POR_TIPO
+        personalizado = bool(es_personalizado) or (not en_catalogo)
+
+        espacio_id = str(uuid.uuid4())
         with self._bd.transaccion():
-            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
-            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
-            maximo_nivel = preferencias["numero_plantas"] if preferencias is not None else 3
-            tipo_v, zona_v, cantidad_v, area_v, personalizado_v, planta_v = self._validar_datos_espacio(
-                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida, maximo_nivel
-            )
-            self._espacios.crear(
-                espacio_id=str(uuid.uuid4()),
+            espacio = self._espacio_dao.crear(
+                espacio_id=espacio_id,
                 proyecto_id=proyecto_id,
                 tipo=tipo_v,
                 zona=zona_v,
-                cantidad=cantidad_v,
+                cantidad=cant_v,
                 area_deseada=area_v,
-                es_personalizado=personalizado_v,
+                es_personalizado=personalizado,
                 planta_preferida=planta_v,
             )
-            return self._obtener_respuesta(proyecto_id)
+
+        ocupacion = self.evaluar_ocupacion(proyecto_id)
+        return {
+            "ok": True,
+            "mensaje": "Espacio agregado al programa arquitectónico.",
+            "espacio": espacio,
+            "ocupacion": ocupacion,
+            "advertencias": ocupacion["advertencias"],
+        }
 
     def editar_espacio(
         self,
         proyecto_id: str,
         espacio_id: str,
-        usuario: dict[str, Any],
         tipo: Any,
         zona: Any,
         cantidad: Any,
         area_deseada: Any,
-        es_personalizado: Any = None,
         planta_preferida: Any = 1,
     ) -> dict[str, Any]:
+        existente = self._espacio_dao.obtener_por_id(espacio_id)
+        if not existente or existente["proyecto_id"] != proyecto_id:
+            raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
+
+        tipo_v, zona_v, cant_v, area_v, planta_v = self._validar_datos_espacio(
+            tipo, zona, cantidad, area_deseada, planta_preferida
+        )
         with self._bd.transaccion():
-            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
-            existente = self._espacios.obtener_por_id(espacio_id)
-            if existente is None or existente["proyecto_id"] != proyecto_id:
-                raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
-            if es_personalizado is None:
-                es_personalizado = existente["es_personalizado"]
-            preferencias = self._preferencias.obtener_por_proyecto(proyecto_id)
-            maximo_nivel = preferencias["numero_plantas"] if preferencias is not None else 3
-            tipo_v, zona_v, cantidad_v, area_v, personalizado_v, planta_v = self._validar_datos_espacio(
-                tipo, zona, cantidad, area_deseada, es_personalizado, planta_preferida, maximo_nivel
-            )
-            self._espacios.actualizar(
+            espacio = self._espacio_dao.actualizar(
                 espacio_id=espacio_id,
                 tipo=tipo_v,
                 zona=zona_v,
-                cantidad=cantidad_v,
+                cantidad=cant_v,
                 area_deseada=area_v,
-                es_personalizado=personalizado_v,
                 planta_preferida=planta_v,
             )
-            return self._obtener_respuesta(proyecto_id)
 
-    def eliminar_espacio(
-        self,
-        proyecto_id: str,
-        espacio_id: str,
-        usuario: dict[str, Any],
-    ) -> dict[str, Any]:
+        ocupacion = self.evaluar_ocupacion(proyecto_id)
+        return {
+            "ok": True,
+            "mensaje": "Espacio actualizado correctamente.",
+            "espacio": espacio,
+            "ocupacion": ocupacion,
+            "advertencias": ocupacion["advertencias"],
+        }
+
+    def eliminar_espacio(self, proyecto_id: str, espacio_id: str) -> dict[str, Any]:
+        existente = self._espacio_dao.obtener_por_id(espacio_id)
+        if not existente or existente["proyecto_id"] != proyecto_id:
+            raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
         with self._bd.transaccion():
-            self._proyectos.verificar_requisitos_editables(proyecto_id, usuario)
-            existente = self._espacios.obtener_por_id(espacio_id)
-            if existente is None or existente["proyecto_id"] != proyecto_id:
-                raise ErrorNoEncontrado("Espacio no encontrado en el proyecto.")
-            self._espacios.eliminar(espacio_id)
-            return self._obtener_respuesta(proyecto_id)
+            self._espacio_dao.eliminar(espacio_id)
+        ocupacion = self.evaluar_ocupacion(proyecto_id)
+        return {
+            "ok": True,
+            "mensaje": "Espacio eliminado correctamente.",
+            "ocupacion": ocupacion,
+            "advertencias": ocupacion["advertencias"],
+        }

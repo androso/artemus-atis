@@ -203,7 +203,7 @@ export function detectClosedRooms(walls: Wall[], existingRooms: Room[] = []): Ro
     let steps = 0;
     let closed = false;
 
-    while (curr && steps <= halfEdges.length) {
+    while (curr && steps < 64) {
       if (visited.has(curr.id)) break;
       visited.add(curr.id);
       cycleEdges.push(curr);
@@ -211,7 +211,7 @@ export function detectClosedRooms(walls: Wall[], existingRooms: Room[] = []): Ro
 
       // At curr.to, find twin edge and take the PREVIOUS outgoing edge (minimal clockwise inner face in Y-down)
       const list: number[] | undefined = outgoing[curr.to];
-      if (!list || list.length < 1) break;
+      if (!list || list.length < 2) break;
       const twinIdx: number = list.indexOf(curr.twin);
       if (twinIdx === -1) break;
       const nextEdgeId: number = list[(twinIdx - 1 + list.length) % list.length];
@@ -223,17 +223,13 @@ export function detectClosedRooms(walls: Wall[], existingRooms: Room[] = []): Ro
     }
 
     if (closed && cycleEdges.length >= 3) {
-      // A dangling wall traverses both directions in the same face. Exclude
-      // these bridge edges from the boundary (and from room wallIds).
-      const edgeIds = new Set(cycleEdges.map((e) => e.id));
-      const boundary = cycleEdges.filter((e) => !edgeIds.has(e.twin));
-      const poly = boundary.map((e) => ({ ...vertices[e.from] }));
+      const poly = cycleEdges.map((e) => ({ ...vertices[e.from] }));
       const signedArea = polygonSignedArea(poly);
       // In Y-down coordinates, clockwise loops have positive signed area; the outer infinite face has negative area
       if (signedArea > 500) {
         detectedPolys.push({
           poly,
-          wallIds: boundary.map((e) => e.wallId),
+          wallIds: cycleEdges.map((e) => e.wallId),
           area: signedArea,
         });
       }
@@ -344,11 +340,10 @@ export function clampOpeningsToWalls(openings: Opening[], walls: Wall[]): Openin
     .map((o) => {
       const w = byId.get(o.wallId)!;
       const len = wallLength(w);
-      const padding = Math.min(5, len / 4);
-      const maxWidth = Math.max(0.01, len - 2 * padding);
+      const maxWidth = Math.max(30, len - 10);
       const widthCm = Math.min(o.widthCm, maxWidth);
-      const minOff = widthCm / 2 + padding;
-      const maxOff = Math.max(minOff, len - widthCm / 2 - padding);
+      const minOff = widthCm / 2 + 5;
+      const maxOff = Math.max(minOff, len - widthCm / 2 - 5);
       const offsetCm = Math.max(minOff, Math.min(maxOff, o.offsetCm));
       return { ...o, widthCm, offsetCm };
     });
@@ -808,15 +803,6 @@ export function getFloorBounds(floor: Floor): {
     minY = Math.min(minY, b.minY);
     maxX = Math.max(maxX, b.maxX);
     maxY = Math.max(maxY, b.maxY);
-  }
-  for (const dim of floor.dimensions) {
-    const len = dist(dim.a, dim.b);
-    const dx = len ? -(dim.b.y - dim.a.y) / len * dim.offsetCm : 0;
-    const dy = len ? (dim.b.x - dim.a.x) / len * dim.offsetCm : 0;
-    for (const pt of [dim.a, dim.b, { x: dim.a.x + dx, y: dim.a.y + dy }, { x: dim.b.x + dx, y: dim.b.y + dy }]) {
-      minX = Math.min(minX, pt.x); minY = Math.min(minY, pt.y);
-      maxX = Math.max(maxX, pt.x); maxY = Math.max(maxY, pt.y);
-    }
   }
   if (!Number.isFinite(minX)) {
     return { minX: -250, minY: -200, maxX: 250, maxY: 200, isEmpty: true };

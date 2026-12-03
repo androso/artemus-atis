@@ -418,18 +418,6 @@ export function renderArchitecturalSheet(
         drawSpanLabel(0, len, outerOff, '#1f2937');
       }
     }
-    for (const dim of floor.dimensions) {
-      const len = Math.hypot(dim.b.x - dim.a.x, dim.b.y - dim.a.y);
-      if (!len) continue;
-      const nx = -(dim.b.y - dim.a.y) / len * dim.offsetCm;
-      const ny = (dim.b.x - dim.a.x) / len * dim.offsetCm;
-      const a = toPx(dim.a.x + nx, dim.a.y + ny);
-      const b = toPx(dim.b.x + nx, dim.b.y + ny);
-      ctx.strokeStyle = '#4b5563'; ctx.beginPath();
-      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      ctx.fillStyle = '#374151';
-      ctx.fillText(formatLength(len, plan.units), (a.x + b.x) / 2, (a.y + b.y) / 2 - 9);
-    }
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }
@@ -497,7 +485,6 @@ export async function exportPlanAsPng(plan: Plan, options: ExportOptions): Promi
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob((b) => resolve(b), 'image/png')
   );
-  if (!blob) throw new Error("No se pudo generar PNG.");
   if (blob) {
     const safeName = (plan.name || 'plano').trim().replace(/\s+/g, '_');
     downloadBlob(blob, `${safeName}.png`);
@@ -505,23 +492,7 @@ export async function exportPlanAsPng(plan: Plan, options: ExportOptions): Promi
 }
 
 export function exportPlanAsJson(plan: Plan): void {
-  const blob = new Blob([JSON.stringify(portablePlan(plan), null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' });
   const safeName = (plan.name || 'plano').trim().replace(/\s+/g, '_');
   downloadBlob(blob, `${safeName}.spaceplanner.json`);
-}
-
-/** Export the visible editor snapshot, without sending access/revision metadata. */
-export async function requestBackendPdf(plan: Plan, options: ExportOptions): Promise<Blob> {
-  const response = await fetch('/api/export/pdf', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ plan: portablePlan(plan), options }),
-  });
-  if (!response.ok) throw new Error(`No se pudo exportar PDF (HTTP ${response.status}).`);
-  return response.blob();
-}
-
-function portablePlan(plan: Plan): Plan {
-  const { id, name, planType, units, pinned, gridStepCm, activeFloorId, layers, floors, createdAt, updatedAt } = plan;
-  return { id, name, planType, units, pinned, gridStepCm, activeFloorId, layers, floors, createdAt, updatedAt };
 }

@@ -1,9 +1,8 @@
-"""Authentication business rules, password hashing, and signed session tokens."""
+"""Controlador de autenticación y control de acceso basado en roles (US-01)."""
 
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -13,26 +12,25 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Optional
 
 from src.models.conexion import ConexionBD
-from src.models.sesion_dao import SesionDAO
-from src.models.usuario_dao import UsuarioDAO, UsuarioDuplicadoError
+from src.models.usuario_dao import UsuarioDAO
 
 from .exceptions import ErrorAutenticacion, ErrorValidacion
 
-
-EMAIL_LOCAL_ATOM = r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+"
+# Validación práctica conforme a RFC 5322
 EMAIL_REGEX = re.compile(
-    EMAIL_LOCAL_ATOM + r"(?:\." + EMAIL_LOCAL_ATOM + r")*@"
+    r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"
     r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
 )
 ROLES_VALIDOS = {"PROPIETARIO", "ARQUITECTO"}
-RUTA_POR_ROL = {"PROPIETARIO": "/propietario", "ARQUITECTO": "/arquitecto"}
-INACTIVIDAD_SEGUNDOS_DEFECTO = 60 * 60
-ITERACIONES_PBKDF2 = 150_000
-VIGENCIA_MAXIMA_SEGUNDOS = 7 * 24 * 60 * 60
+RUTA_POR_ROL = {
+    "PROPIETARIO": "/propietario",
+    "ARQUITECTO": "/arquitecto",
+}
+INACTIVIDAD_SEGUNDOS_DEFECTO = 60 * 60  # 60 minutos
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -40,47 +38,36 @@ def _b64url_encode(data: bytes) -> str:
 
 
 def _b64url_decode(data: str) -> bytes:
-    if not data or not re.fullmatch(r"[A-Za-z0-9_-]+", data):
-        raise ValueError("Codificación Base64URL inválida.")
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
 
 
 class AuthController:
-    """Owns registration, login, token validation, idle expiry, and revocation."""
+    """Gestiona registro, inicio/cierre de sesión, validación JWT y RBAC."""
 
     def __init__(
         self,
         conexion_bd: ConexionBD,
-        jwt_secret: str | bytes | None = None,
+        jwt_secret: Optional[str] = None,
         inactividad_segundos: int = INACTIVIDAD_SEGUNDOS_DEFECTO,
-        reloj: Callable[[], float] | None = None,
     ) -> None:
-        if inactividad_segundos <= 0:
-            raise ValueError("inactividad_segundos debe ser mayor que cero.")
-        configured_secret = jwt_secret or os.environ.get("ARTEMUS_JWT_SECRET")
-        self._jwt_secret = (
-            configured_secret.encode("utf-8")
-            if isinstance(configured_secret, str)
-            else configured_secret or secrets.token_bytes(32)
-        )
-        if len(self._jwt_secret) < 32:
-            raise ValueError("ARTEMUS_JWT_SECRET debe tener al menos 32 bytes.")
         self._bd = conexion_bd
         self._usuario_dao = UsuarioDAO(conexion_bd)
-        self._sesion_dao = SesionDAO(conexion_bd)
-        self._inactividad_segundos = inactividad_segundos
-        self._reloj = reloj or time.time
-        self._dummy_password_hash = self.hash_contrasena(
-            "Artemus invalid login timing placeholder"
+        self._jwt_secret = (
+            jwt_secret
+            or os.environ.get("ARTEMUS_JWT_SECRET")
+            or secrets.token_hex(32)
         )
+        self._inactividad_segundos = inactividad_segundos
+        self._ultima_actividad: dict[str, float] = {}
+        self._tokens_revocados: set[str] = set()
 
     @staticmethod
     def validar_correo(correo: str) -> bool:
         if not isinstance(correo, str):
             return False
-        limpio = correo.strip()
-        local = limpio.partition("@")[0]
-        return len(limpio) <= 254 and len(local) <= 64 and bool(EMAIL_REGEX.fullmatch(limpio))
+        correo_limpio = correo.strip()
+        return bool(correo_limpio and len(correo_limpio) <= 254 and EMAIL_REGEX.match(correo_limpio))
 
     @staticmethod
     def validar_contrasena(contrasena: str) -> list[str]:
@@ -99,216 +86,181 @@ class AuthController:
     @staticmethod
     def hash_contrasena(contrasena: str) -> str:
         salt = secrets.token_hex(16)
-        digest = hashlib.pbkdf2_hmac(
-            "sha256",
-            contrasena.encode("utf-8"),
-            salt.encode("ascii"),
-            ITERACIONES_PBKDF2,
-        )
-        return f"pbkdf2_sha256${ITERACIONES_PBKDF2}${salt}${digest.hex()}"
+        dk = hashlib.pbkdf2_hmac("sha256", contrasena.encode("utf-8"), salt.encode("utf-8"), 150_000)
+        return f"pbkdf2_sha256$150000${salt}${dk.hex()}"
 
     @staticmethod
     def verificar_contrasena(contrasena: str, stored_hash: str) -> bool:
-        if not isinstance(contrasena, str) or not isinstance(stored_hash, str):
-            return False
         try:
-            algorithm, iterations_text, salt, digest_hex = stored_hash.split("$")
-            iterations = int(iterations_text)
-            if (
-                algorithm != "pbkdf2_sha256"
-                or iterations != ITERACIONES_PBKDF2
-                or not re.fullmatch(r"[0-9a-f]{32}", salt)
-                or not re.fullmatch(r"[0-9a-f]{64}", digest_hex)
-            ):
-                return False
-            expected = bytes.fromhex(digest_hex)
-            actual = hashlib.pbkdf2_hmac(
-                "sha256", contrasena.encode("utf-8"), salt.encode("ascii"), iterations
+            _, iteraciones_str, salt, hash_hex = stored_hash.split("$")
+            iteraciones = int(iteraciones_str)
+            dk = hashlib.pbkdf2_hmac(
+                "sha256",
+                contrasena.encode("utf-8"),
+                salt.encode("utf-8"),
+                iteraciones,
             )
-            return hmac.compare_digest(actual, expected)
-        except (ValueError, TypeError, UnicodeError):
+            return hmac.compare_digest(dk.hex(), hash_hex)
+        except Exception:
             return False
 
-    def emitir_jwt(
-        self,
-        usuario: dict[str, Any],
-        ahora_ts: float | None = None,
-    ) -> str:
-        ahora = float(self._reloj() if ahora_ts is None else ahora_ts)
-        issued_at = int(ahora)
-        expires_at = issued_at + VIGENCIA_MAXIMA_SEGUNDOS
+    def emitir_jwt(self, usuario: dict[str, Any], ahora_ts: Optional[float] = None) -> str:
+        ahora = int(ahora_ts if ahora_ts is not None else time.time())
         jti = str(uuid.uuid4())
+        header = {"alg": "HS256", "typ": "JWT"}
         payload = {
-            "sub": usuario["usuario_id"],
+            "sub": usuario["id"],
             "nombre_completo": usuario["nombre_completo"],
             "correo": usuario["correo"],
             "rol": usuario["rol"],
-            "iat": issued_at,
-            "exp": expires_at,
+            "iat": ahora,
+            "exp": ahora + self._inactividad_segundos,
             "jti": jti,
         }
-        header_encoded = _b64url_encode(
-            json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8")
-        )
-        payload_encoded = _b64url_encode(
-            json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        )
-        signing_input = f"{header_encoded}.{payload_encoded}".encode("ascii")
-        signature = hmac.new(self._jwt_secret, signing_input, hashlib.sha256).digest()
-        token = f"{header_encoded}.{payload_encoded}.{_b64url_encode(signature)}"
-        self._sesion_dao.crear(jti, str(usuario["usuario_id"]), ahora, float(expires_at))
+        h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+        sig = hmac.new(self._jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        token = f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+        self._ultima_actividad[jti] = float(ahora)
         return token
 
-    def _decodificar_jwt(
-        self,
-        token: str,
-        ahora_ts: float | None = None,
-        exigir_vigencia: bool = True,
-    ) -> dict[str, Any]:
-        if not isinstance(token, str) or not token:
-            raise ErrorAutenticacion("Sesión no iniciada.")
-        partes = token.split(".")
+    def verificar_jwt(self, token: str, ahora_ts: Optional[float] = None) -> dict[str, Any]:
+        if not token or not isinstance(token, str):
+            raise ErrorAutenticacion("Sesión no iniciada o token ausente.")
+        partes = token.strip().split(".")
         if len(partes) != 3:
             raise ErrorAutenticacion("Token de sesión inválido.")
-        header_encoded, payload_encoded, signature_encoded = partes
-        signing_input = f"{header_encoded}.{payload_encoded}".encode("ascii", errors="ignore")
+        h_b64, p_b64, s_b64 = partes
+        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+        expected_sig = hmac.new(
+            self._jwt_secret.encode("utf-8"), signing_input, hashlib.sha256
+        ).digest()
         try:
-            provided_signature = _b64url_decode(signature_encoded)
-            header = json.loads(_b64url_decode(header_encoded).decode("utf-8"))
-            payload = json.loads(_b64url_decode(payload_encoded).decode("utf-8"))
-        except (ValueError, UnicodeError, json.JSONDecodeError, binascii.Error) as exc:
-            raise ErrorAutenticacion("Token de sesión inválido.") from exc
+            provided_sig = _b64url_decode(s_b64)
+        except Exception as exc:
+            raise ErrorAutenticacion("Token de sesión mal formado.") from exc
+        if not hmac.compare_digest(expected_sig, provided_sig):
+            raise ErrorAutenticacion("Firma de sesión inválida.")
 
-        expected_signature = hmac.new(self._jwt_secret, signing_input, hashlib.sha256).digest()
-        if not hmac.compare_digest(expected_signature, provided_signature):
-            raise ErrorAutenticacion("Token de sesión inválido.")
-        if not isinstance(header, dict) or header.get("alg") != "HS256" or header.get("typ") != "JWT":
-            raise ErrorAutenticacion("Token de sesión inválido.")
-        if not isinstance(payload, dict):
-            raise ErrorAutenticacion("Token de sesión inválido.")
-        if not all(isinstance(payload.get(key), str) and payload[key] for key in ("sub", "jti")):
-            raise ErrorAutenticacion("Token de sesión inválido.")
-        if any(not isinstance(payload.get(key), int) for key in ("iat", "exp")):
-            raise ErrorAutenticacion("Token de sesión inválido.")
-        if exigir_vigencia:
-            ahora = float(self._reloj() if ahora_ts is None else ahora_ts)
-            if ahora >= payload["exp"]:
-                raise ErrorAutenticacion("Sesión expirada.")
+        try:
+            payload = json.loads(_b64url_decode(p_b64).decode("utf-8"))
+        except Exception as exc:
+            raise ErrorAutenticacion("Contenido de sesión inválido.") from exc
+
+        jti = payload.get("jti")
+        if not jti or jti in self._tokens_revocados:
+            raise ErrorAutenticacion("La sesión ha sido cerrada. Inicie sesión nuevamente.")
+
+        ahora = float(ahora_ts if ahora_ts is not None else time.time())
+        ultima = self._ultima_actividad.get(jti, float(payload.get("iat", 0)))
+        if ahora - ultima > self._inactividad_segundos:
+            self._tokens_revocados.add(jti)
+            raise ErrorAutenticacion("La sesión expiró por inactividad (60 minutos).")
+
+        # Renovación deslizante de actividad
+        self._ultima_actividad[jti] = ahora
         return payload
-
-    def validar_token(self, token: str, ahora_ts: float | None = None) -> dict[str, Any]:
-        ahora = float(self._reloj() if ahora_ts is None else ahora_ts)
-        payload = self._decodificar_jwt(token, ahora_ts=ahora)
-        usuario_id = self._sesion_dao.validar_y_actualizar(
-            payload["jti"], ahora, self._inactividad_segundos
-        )
-        if usuario_id is None:
-            raise ErrorAutenticacion("Sesión expirada, inválida o cerrada.")
-        usuario = self._usuario_dao.obtener_por_id(usuario_id)
-        if usuario is None:
-            raise ErrorAutenticacion("Sesión inválida.")
-        return self._sanitizar_usuario(usuario)
 
     def registrar(
         self,
         nombre_completo: str,
         correo: str,
         contrasena: str,
-        rol: str = "PROPIETARIO",
+        rol: str,
     ) -> dict[str, Any]:
-        nombre = nombre_completo.strip() if isinstance(nombre_completo, str) else ""
-        correo_normalizado = correo.strip().lower() if isinstance(correo, str) else ""
-        rol_normalizado = rol.strip().upper() if isinstance(rol, str) else ""
+        errores_campos: dict[str, str] = {}
+        nombre_limpio = (nombre_completo or "").strip()
+        correo_limpio = (correo or "").strip().lower()
+        rol_limpio = (rol or "").strip().upper()
 
-        errores: dict[str, str] = {}
-        if len(nombre) < 2 or len(nombre) > 120:
-            errores["nombre_completo"] = "Ingrese un nombre de entre 2 y 120 caracteres."
-        if not self.validar_correo(correo_normalizado):
-            errores["correo"] = "Ingrese un correo electrónico válido."
-        password_errors = self.validar_contrasena(contrasena)
-        if password_errors:
-            errores["contrasena"] = " ".join(password_errors)
-        if rol_normalizado not in ROLES_VALIDOS:
-            errores["rol"] = "El rol debe ser PROPIETARIO o ARQUITECTO."
-        if errores:
-            raise ErrorValidacion("Revise los datos de registro.", campos=errores)
+        if len(nombre_limpio) < 2:
+            errores_campos["nombre_completo"] = "Ingrese su nombre completo (mínimo 2 caracteres)."
+        if not self.validar_correo(correo_limpio):
+            errores_campos["correo"] = "Ingrese un correo electrónico válido (RFC 5322)."
+        errores_pass = self.validar_contrasena(contrasena or "")
+        if errores_pass:
+            errores_campos["contrasena"] = " ".join(errores_pass)
+        if rol_limpio not in ROLES_VALIDOS:
+            errores_campos["rol"] = "El rol debe ser PROPIETARIO o ARQUITECTO."
 
-        if self._usuario_dao.obtener_por_correo(correo_normalizado):
+        if errores_campos:
+            raise ErrorValidacion("Revise los datos de registro.", errores_campos=errores_campos)
+
+        if self._usuario_dao.obtener_por_correo(correo_limpio):
             raise ErrorValidacion(
-                "Ese correo ya está registrado.",
-                campos={"correo": "Ese correo ya está registrado."},
+                "Ya existe una cuenta registrada con ese correo electrónico.",
+                errores_campos={"correo": "Este correo ya está registrado."},
             )
 
         usuario_id = str(uuid.uuid4())
-        usuario: dict[str, Any]
+        fecha = datetime.now(timezone.utc).isoformat()
         password_hash = self.hash_contrasena(contrasena)
-        try:
-            with self._bd.transaccion():
-                usuario = self._usuario_dao.crear(
-                    usuario_id=usuario_id,
-                    nombre_completo=nombre,
-                    correo=correo_normalizado,
-                    password_hash=password_hash,
-                    rol=rol_normalizado,
-                    fecha_registro=datetime.now(timezone.utc).isoformat(),
-                )
-                token = self.emitir_jwt(usuario)
-        except UsuarioDuplicadoError as exc:
-            raise ErrorValidacion(
-                "Ese correo ya está registrado.",
-                campos={"correo": "Ese correo ya está registrado."},
-            ) from exc
 
+        with self._bd.transaccion():
+            usuario = self._usuario_dao.crear(
+                usuario_id=usuario_id,
+                nombre_completo=nombre_limpio,
+                correo=correo_limpio,
+                password_hash=password_hash,
+                rol=rol_limpio,
+                fecha_registro=fecha,
+            )
+
+        token = self.emitir_jwt(usuario)
         return {
             "ok": True,
-            "usuario": self._sanitizar_usuario(usuario),
-            "redireccion": RUTA_POR_ROL[rol_normalizado],
+            "mensaje": "Cuenta registrada correctamente.",
             "token": token,
+            "ruta_redireccion": RUTA_POR_ROL[rol_limpio],
+            "usuario": self._sanitizar_usuario(usuario),
         }
 
     def iniciar_sesion(
         self,
         correo: str,
         contrasena: str,
-        ahora_ts: float | None = None,
+        ahora_ts: Optional[float] = None,
     ) -> dict[str, Any]:
-        correo_normalizado = correo.strip().lower() if isinstance(correo, str) else ""
-        usuario = self._usuario_dao.obtener_por_correo(correo_normalizado)
-        password_for_check = contrasena if isinstance(contrasena, str) else ""
-        valid_password = self.verificar_contrasena(
-            password_for_check,
-            usuario["password_hash"] if usuario else self._dummy_password_hash,
-        )
-        if usuario is None or not valid_password:
+        correo_limpio = (correo or "").strip().lower()
+        if not self.validar_correo(correo_limpio) or not contrasena:
+            raise ErrorAutenticacion("Credenciales inválidas")
+
+        usuario = self._usuario_dao.obtener_por_correo(correo_limpio)
+        if not usuario or not self.verificar_contrasena(contrasena, usuario["password_hash"]):
             raise ErrorAutenticacion("Credenciales inválidas")
 
         token = self.emitir_jwt(usuario, ahora_ts=ahora_ts)
         return {
             "ok": True,
-            "usuario": self._sanitizar_usuario(usuario),
-            "redireccion": RUTA_POR_ROL[usuario["rol"]],
+            "mensaje": "Inicio de sesión exitoso.",
             "token": token,
+            "ruta_redireccion": RUTA_POR_ROL[usuario["rol"]],
+            "usuario": self._sanitizar_usuario(usuario),
         }
 
-    def cerrar_sesion(self, token: str | None) -> dict[str, Any]:
-        if isinstance(token, str) and token:
-            try:
-                payload = self._decodificar_jwt(token, exigir_vigencia=False)
-            except ErrorAutenticacion:
-                pass
-            else:
-                self._sesion_dao.revocar(payload["jti"])
-        return {"ok": True}
+    def cerrar_sesion(self, token: str) -> dict[str, Any]:
+        payload = self.verificar_jwt(token)
+        jti = payload.get("jti")
+        if jti:
+            self._tokens_revocados.add(jti)
+            self._ultima_actividad.pop(jti, None)
+        return {"ok": True, "mensaje": "Sesión cerrada correctamente."}
 
-    def usuario_existe(self, correo: str) -> bool:
-        """Return whether a normalized email is present, for idempotent demo seeding."""
-        return self._usuario_dao.obtener_por_correo(correo) is not None
+    def obtener_usuario_sesion(self, token: str, ahora_ts: Optional[float] = None) -> dict[str, Any]:
+        payload = self.verificar_jwt(token, ahora_ts=ahora_ts)
+        usuario = self._usuario_dao.obtener_por_id(payload["sub"])
+        if not usuario:
+            raise ErrorAutenticacion("Usuario no encontrado para la sesión activa.")
+        return self._sanitizar_usuario(usuario)
 
     @staticmethod
-    def _sanitizar_usuario(usuario: dict[str, Any]) -> dict[str, str]:
+    def _sanitizar_usuario(usuario: dict[str, Any]) -> dict[str, Any]:
         return {
-            "usuario_id": str(usuario["usuario_id"]),
-            "nombre_completo": str(usuario["nombre_completo"]),
-            "correo": str(usuario["correo"]),
-            "rol": str(usuario["rol"]),
+            "id": usuario["id"],
+            "nombre_completo": usuario["nombre_completo"],
+            "correo": usuario["correo"],
+            "rol": usuario["rol"],
+            "fecha_registro": usuario["fecha_registro"],
+            "ruta_redireccion": RUTA_POR_ROL[usuario["rol"]],
         }

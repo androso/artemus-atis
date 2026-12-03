@@ -1,770 +1,513 @@
-"""Standard-library HTTP server for the Artemus API (auth, projects and plots)."""
+"""Servidor HTTP y enrutador REST de Artemus App (capa_presentacion).
+
+Delega todas las operaciones estrictamente a FrmLogin, FrmTerreno, FrmEspacios
+y FrmGeneradorLayout sin acceder nunca directamente a la capa de datos.
+"""
 
 from __future__ import annotations
 
 import json
-import os
+import mimetypes
 import re
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable
-from urllib.parse import parse_qs, urlsplit
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlparse
 
-from src.bootstrap import ArtemusAppContext, crear_aplicacion
 from src.controllers.exceptions import (
+    ErrorArtemus,
     ErrorAutenticacion,
-    ErrorConflictoPlan,
-    ErrorNegocio,
-    ErrorNoEncontrado,
-    ErrorPermiso,
+    ErrorAutorizacion,
     ErrorValidacion,
 )
 
+from .frm_espacios import FrmEspacios
+from .frm_generador_layout import FrmGeneradorLayout
+from .frm_login import FrmLogin
+from .frm_terreno import FrmTerreno
 
-COOKIE_NAME = "artemus_session"
-RUTA_PROYECTO = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})(?P<terreno>/terreno)?")
-RUTA_ESPACIOS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios")
-RUTA_ESPACIO = re.compile(
-    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
-)
-RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
-RUTA_RESUMEN = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/resumen")
-RUTA_EXPORTACION = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/exportar/(?P<formato>pdf|dxf)")
-RUTA_PROPUESTA = re.compile(
-    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?:/(?P<accion>generar|regenerar|comparar))?"
-)
-RUTA_VERSION = re.compile(
-    r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/versiones/(?P<version_id>[A-Za-z0-9-]{1,64})"
-    r"/(?P<accion>editar|restaurar|aceptar)"
-)
-RUTA_PLANO = re.compile(r"/api/plans/(?P<plan_id>[A-Za-z0-9-]{1,64})(?:/(?P<accion>duplicate|permissions))?")
-MAX_PLAN_BODY_BYTES = 2 * 1024 * 1024
-MAX_BODY_BYTES = 32 * 1024
-DEFAULT_ALLOWED_ORIGINS = {
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-}
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
 
-def _truthy(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _normalize_origin(origin: str) -> str | None:
-    try:
-        parsed = urlsplit(origin)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return None
-        if parsed.username is not None or parsed.password is not None:
-            return None
-        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
-            return None
-        port = parsed.port
-    except ValueError:
-        return None
-    host = parsed.hostname.lower()
-    host_display = f"[{host}]" if ":" in host else host
-    default_port = 80 if parsed.scheme == "http" else 443
-    netloc = host_display if port in {None, default_port} else f"{host_display}:{port}"
-    return f"{parsed.scheme}://{netloc}"
-
-
-def _configured_origins(origins: list[str] | tuple[str, ...] | None) -> set[str]:
-    if origins is not None:
-        values = origins
-    else:
-        configured = os.environ.get("ARTEMUS_ALLOWED_ORIGINS", "")
-        values = [value.strip() for value in configured.split(",") if value.strip()]
-        if not values:
-            values = list(DEFAULT_ALLOWED_ORIGINS)
-    return {normalized for value in values if (normalized := _normalize_origin(value))}
-
-
-class _ArtemusHTTPServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+class ArtemusViewsBundle:
+    """Agrupa las 4 vistas principales de la capa de presentación."""
 
     def __init__(
         self,
-        address: tuple[str, int],
-        request_handler: type[BaseHTTPRequestHandler],
-        context: ArtemusAppContext,
-        cookie_secure: bool,
-        allowed_origins: set[str],
+        frm_login: FrmLogin,
+        frm_terreno: FrmTerreno,
+        frm_espacios: FrmEspacios,
+        frm_generador_layout: FrmGeneradorLayout,
     ) -> None:
-        self.context = context
-        self.cookie_secure = cookie_secure
-        self.allowed_origins = allowed_origins
-        self._context_closed = False
-        super().__init__(address, request_handler)
-
-    def server_close(self) -> None:
-        try:
-            super().server_close()
-        finally:
-            if not self._context_closed:
-                self._context_closed = True
-                self.context.cerrar()
+        self.frm_login = frm_login
+        self.frm_terreno = frm_terreno
+        self.frm_espacios = frm_espacios
+        self.frm_generador_layout = frm_generador_layout
 
 
-def create_server(
+def crear_servidor_http(
+    views: ArtemusViewsBundle,
     host: str = "127.0.0.1",
     port: int = 8000,
-    db_path: str = "artemus.db",
-    jwt_secret: str | bytes | None = None,
-    cookie_secure: bool | None = None,
-    allowed_origins: list[str] | tuple[str, ...] | None = None,
-    reloj: Callable[[], float] | None = None,
-    plans_db_path: str = ":memory:",
-    seed_plans: bool = True,
-    exports_dir: str = "exports",
+    static_dir: Path | None = None,
+    plan_store: Any | None = None,
+    pdf_exporter: Callable[[dict[str, Any], dict[str, Any] | None], bytes] | None = None,
 ) -> ThreadingHTTPServer:
-    """Build and bind the auth server; ``port=0`` selects an available port."""
-    context = crear_aplicacion(
-        db_path=db_path, jwt_secret=jwt_secret, reloj=reloj,
-        plans_db_path=plans_db_path, seed_plans=seed_plans,
-        directorio_exportacion=exports_dir,
-    )
-    secure_cookie = _truthy(os.environ.get("ARTEMUS_COOKIE_SECURE")) if cookie_secure is None else cookie_secure
-    trusted_origins = _configured_origins(allowed_origins)
+    """Crea un ThreadingHTTPServer enlazado a las vistas de Artemus App y SpacePlanner 2D."""
+
+    spa_dir = static_dir or (FRONTEND_DIST_DIR if (FRONTEND_DIST_DIR / "index.html").is_file() else STATIC_DIR)
 
     class ArtemusRequestHandler(BaseHTTPRequestHandler):
-        server_version = "ArtemusAuth/1.0"
-        sys_version = ""
+        server_version = "ArtemusHTTP/1.0"
 
-        @property
-        def _server(self) -> _ArtemusHTTPServer:
-            return self.server  # type: ignore[return-value]
-
-        def log_message(self, format: str, *args: object) -> None:
-            # Avoid logging request paths or cookie-bearing request metadata.
+        def log_message(self, format: str, *args: Any) -> None:
+            # Mantener logs limpios salvo error explícito
             return
 
-        def _send_json(
-            self,
-            status: HTTPStatus,
-            payload: dict[str, object],
-            set_cookie: str | None = None,
-        ) -> None:
-            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        def _extraer_token(self) -> str:
+            auth = self.headers.get("Authorization", "")
+            if auth.lower().startswith("bearer "):
+                return auth[7:].strip()
+            qs = parse_qs(urlparse(self.path).query)
+            if "token" in qs and qs["token"]:
+                return qs["token"][0]
+            return ""
+
+        def _autenticar(self) -> dict[str, Any]:
+            token = self._extraer_token()
+            resp = views.frm_login.obtener_sesion_actual(token)
+            return resp["usuario"]
+
+        def _verificar_acceso_proyecto(self, proyecto_id: str, usuario: dict[str, Any], solo_propietario: bool = False) -> dict[str, Any]:
+            proyecto = views.frm_terreno.obtener_proyecto(proyecto_id, usuario)["proyecto"]
+            if solo_propietario and proyecto["usuario_id"] != usuario["id"]:
+                raise ErrorAutorizacion("Solo el propietario del proyecto puede realizar esta modificación.")
+            return proyecto
+
+        def _leer_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length > 2 * 1024 * 1024:
+                raise ErrorValidacion("El cuerpo de la solicitud excede el límite permitido (2 MB).")
+            if length == 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ErrorValidacion("El cuerpo JSON enviado está mal formado.") from exc
+            if not isinstance(data, dict):
+                raise ErrorValidacion("Se esperaba un objeto JSON válido.")
+            return data
+
+        def _enviar_cabeceras_seguridad(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+
+        def _enviar_json(self, status: int, payload: dict[str, Any]) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            if set_cookie is not None:
-                self.send_header("Set-Cookie", set_cookie)
+            self._enviar_cabeceras_seguridad()
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_error(self, status: HTTPStatus, error: str) -> None:
-            self._send_json(status, {"ok": False, "error": error})
+        def _enviar_archivo(self, contenido: bytes, mime_type: str, nombre_archivo: str) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime_type)
+            self.send_header("Content-Disposition", f'attachment; filename="{nombre_archivo}"')
+            self.send_header("Content-Length", str(len(contenido)))
+            self._enviar_cabeceras_seguridad()
+            self.end_headers()
+            self.wfile.write(contenido)
 
-        def _trusted_mutation_origin(self) -> bool:
-            fetch_site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
-            if fetch_site == "cross-site":
-                return False
-            origin_header = self.headers.get("Origin")
-            if origin_header is None:
-                # Non-browser clients do not send Origin; JSON is still required below.
-                return True
-            normalized_origin = _normalize_origin(origin_header.strip())
-            if normalized_origin is None:
-                return False
-            if normalized_origin in self._server.allowed_origins:
-                return True
-            host_header = self.headers.get("Host", "").strip().lower()
-            if not host_header or "/" in host_header or "@" in host_header:
-                return False
-            origin = urlsplit(normalized_origin)
-            return origin.netloc.lower() == host_header
-
-        def _check_mutation(
-            self, permit_empty_body: bool = False, max_body_bytes: int = MAX_BODY_BYTES
-        ) -> bool:
-            if not self._trusted_mutation_origin():
-                self._send_error(HTTPStatus.FORBIDDEN, "Origen de solicitud no permitido.")
-                return False
-            content_length = self.headers.get("Content-Length", "0")
-            if not content_length.isdigit():
-                self._send_error(HTTPStatus.BAD_REQUEST, "Longitud de solicitud inválida.")
-                return False
-            if int(content_length) > max_body_bytes:
-                self._send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "La solicitud excede el tamaño permitido.")
-                return False
-            if self.headers.get("Transfer-Encoding"):
-                self._send_error(HTTPStatus.BAD_REQUEST, "Transfer-Encoding no es compatible.")
-                return False
-            if permit_empty_body and int(content_length) == 0:
-                return True
-            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            if content_type != "application/json":
-                self._send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type debe ser application/json.")
-                return False
-            return True
-
-        def _read_json(self, permit_empty_body: bool = False) -> dict[str, object] | None:
-            content_length = int(self.headers.get("Content-Length", "0"))
-            if permit_empty_body and content_length == 0:
-                return None
-            raw = self.rfile.read(content_length)
-            try:
-                payload = json.loads(raw.decode("utf-8"))
-            except (ValueError, RecursionError):
-                self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo debe contener JSON válido.")
-                return None
-            if not isinstance(payload, dict):
-                self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo JSON debe ser un objeto.")
-                return None
-            return payload
-
-        def _read_empty_body(self, error: str) -> bool:
-            """Accept a mutation whose body is empty or {}; else answer and return False."""
-            if not self._check_mutation(permit_empty_body=True):
-                return False
-            payload = self._read_json(permit_empty_body=True)
-            if self.headers.get("Content-Length", "0") != "0" and payload is None:
-                return False
-            if payload not in (None, {}):
-                self._send_error(HTTPStatus.BAD_REQUEST, error)
-                return False
-            return True
-
-        def _cookie_token(self) -> str | None:
-            raw_cookie = self.headers.get("Cookie", "")
-            try:
-                cookies = SimpleCookie()
-                cookies.load(raw_cookie)
-                morsel = cookies.get(COOKIE_NAME)
-                return morsel.value if morsel else None
-            except Exception:
-                return None
-
-        def _session_cookie(self, token: str, clear: bool = False) -> str:
-            value = "" if clear else token
-            parts = [f"{COOKIE_NAME}={value}", "Path=/", "HttpOnly", "SameSite=Strict"]
-            if clear:
-                parts.append("Max-Age=0")
-            if self._server.cookie_secure:
-                parts.append("Secure")
-            return "; ".join(parts)
-
-        def _api_path(self) -> str:
-            return urlsplit(self.path).path
-
-        def _usuario_actual(self) -> dict[str, object]:
-            """Return the signed-in user, or raise ErrorAutenticacion (HTTP 401)."""
-            sesion = self._server.context.frm_login.obtener_sesion_actual(self._cookie_token())
-            return sesion["usuario"]
-
-        def _dispatch_proyectos(self, method: str, path: str) -> None:
-            """Routes under /api/proyectos (US-02 to US-06). Domain errors reach _dispatch."""
-            frm_terreno = self._server.context.frm_terreno
-            frm_generador = self._server.context.frm_generador_layout
-
-            match_resumen = RUTA_RESUMEN.fullmatch(path)
-            if match_resumen is not None:
-                if method != "GET":
-                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+        def _servir_estatico(self, path: str) -> None:
+            rel = path.lstrip("/")
+            if rel.startswith("static/") and spa_dir == STATIC_DIR:
+                rel = rel[len("static/"):]
+            if rel:
+                candidate = (spa_dir / rel).resolve()
+                if str(candidate).startswith(str(spa_dir.resolve())) and candidate.is_file():
+                    mime, _ = mimetypes.guess_type(str(candidate))
+                    contenido = candidate.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header(
+                        "Content-Type",
+                        f"{mime or 'application/octet-stream'}; charset=utf-8"
+                        if (mime or "").startswith("text/") or mime == "application/javascript"
+                        else (mime or "application/octet-stream"),
+                    )
+                    self.send_header("Content-Length", str(len(contenido)))
+                    self._enviar_cabeceras_seguridad()
+                    self.end_headers()
+                    self.wfile.write(contenido)
                     return
-                result = self._server.context.frm_espacios.consultar_resumen(
-                    self._usuario_actual(), match_resumen["proyecto_id"]
-                )
-                self._send_json(HTTPStatus.OK, result)
+
+            index_file = spa_dir / "index.html"
+            if not index_file.is_file():
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Recurso no encontrado."})
                 return
 
-            auditoria = re.fullmatch(r"/api/proyectos/([A-Za-z0-9-]{1,64})/(auditoria|revision)", path)
-            if auditoria:
-                usuario = self._usuario_actual()
-                if auditoria[2] == "auditoria" and method == "GET":
-                    self._send_json(HTTPStatus.OK, frm_generador.obtener_ficha_auditoria(usuario, auditoria[1]))
-                elif auditoria[2] == "revision" and method == "POST":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is not None:
-                        self._send_json(HTTPStatus.CREATED, frm_generador.registrar_revision(usuario, auditoria[1], payload))
+            if spa_dir == STATIC_DIR and path not in ("/", "/propietario", "/arquitecto", "/login"):
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Recurso no encontrado."})
+                return
+
+            html = index_file.read_text(encoding="utf-8")
+            if plan_store is not None and spa_dir != STATIC_DIR:
+                initial_json = json.dumps(plan_store.list_plans(), ensure_ascii=False).replace("</", "<\\/")
+                inject = f"<script>window.__INITIAL_PLANS__ = {initial_json};</script></head>"
+                html = html.replace("</head>", inject, 1)
+            contenido = html.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(contenido)))
+            self._enviar_cabeceras_seguridad()
+            self.end_headers()
+            self.wfile.write(contenido)
+
+        def _manejar(self, metodo: str) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if not path.startswith("/api/"):
+                if metodo == "GET":
+                    self._servir_estatico(path)
                 else:
-                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    self._enviar_json(HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "Método no permitido."})
                 return
 
-            exportacion = RUTA_EXPORTACION.fullmatch(path)
-            if exportacion is not None and method == "GET":
-                usuario = self._usuario_actual()
-                consulta = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                versiones = consulta.get("version_id", [])
-                if versiones and (len(versiones) != 1 or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", versiones[0])):
-                    raise ErrorValidacion("Identificador de versión inválido.")
-                resultado = frm_generador.exportar_archivo(
-                    exportacion["proyecto_id"], exportacion["formato"],
-                    versiones[0] if versiones else None, usuario=usuario,
-                )
-                contenido = resultado["contenido"]
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", resultado["mime_type"])
-                self.send_header("Content-Disposition", f'attachment; filename="{resultado["nombre_archivo"]}"')
-                self.send_header("Content-Length", str(len(contenido)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(contenido)
-                return
+            try:
+                # === Salud ===
+                if path == "/api/health" and metodo == "GET":
+                    payload: dict[str, Any] = {"ok": True, "servicio": "Artemus + SpacePlanner 2D"}
+                    if plan_store is not None:
+                        payload["plans"] = plan_store.count_plans()
+                    self._enviar_json(HTTPStatus.OK, payload)
+                    return
 
-            match_propuesta = RUTA_PROPUESTA.fullmatch(path)
-            if match_propuesta is not None:
-                proyecto_id = match_propuesta["proyecto_id"]
-                accion = match_propuesta["accion"]
-                if accion is None and method == "GET":
-                    result = frm_generador.listar_versiones(self._usuario_actual(), proyecto_id)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if accion == "comparar" and method == "GET":
-                    consulta = parse_qs(urlsplit(self.path).query)
-                    v1, v2 = consulta.get("v1", [""])[0], consulta.get("v2", [""])[0]
-                    if not v1 or not v2:
-                        self._send_error(HTTPStatus.BAD_REQUEST, "Indique las dos versiones a comparar en v1 y v2.")
-                        return
-                    result = frm_generador.comparar_versiones(self._usuario_actual(), proyecto_id, v1, v2)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if accion in ("generar", "regenerar") and method == "POST":
-                    # Generation reads everything from the stored project: the body is empty or {}.
-                    if not self._read_empty_body("El cuerpo de la generación debe estar vacío."):
-                        return
-                    if accion == "generar":
-                        result = frm_generador.generar_layout(self._usuario_actual(), proyecto_id)
-                    else:
-                        result = frm_generador.regenerar_layout(self._usuario_actual(), proyecto_id)
-                    self._send_json(HTTPStatus.CREATED, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            match_version = RUTA_VERSION.fullmatch(path)
-            if match_version is not None:
-                proyecto_id, version_id = match_version["proyecto_id"], match_version["version_id"]
-                if method != "POST":
-                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                    return
-                if match_version["accion"] == "restaurar":
-                    if not self._read_empty_body("El cuerpo de la restauración debe estar vacío."):
-                        return
-                    result = frm_generador.restaurar_version(self._usuario_actual(), proyecto_id, version_id)
-                else:
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    usuario = self._usuario_actual()
-                    if match_version["accion"] == "aceptar":
-                        result = frm_generador.aceptar_version(
-                            usuario, proyecto_id, version_id, confirmado=payload.get("confirmado") is True
+                # === SpacePlanner 2D: Planos libres (sin requerir autenticación) ===
+                if plan_store is not None and (path == "/api/plans" or path.startswith("/api/plans/")):
+                    if path == "/api/plans" and metodo == "GET":
+                        search = qs.get("search", [""])[0]
+                        plan_type = qs.get("type", ["all"])[0]
+                        sort = qs.get("sort", ["updated"])[0]
+                        self._enviar_json(
+                            HTTPStatus.OK,
+                            {"plans": plan_store.list_plans(search=search, plan_type=plan_type, sort=sort)},
                         )
-                        self._send_json(HTTPStatus.OK, result)
                         return
-                    result = frm_generador.editar_layout(usuario, proyecto_id, version_id, payload)
-                self._send_json(HTTPStatus.CREATED, result)
-                return
-
-            match_preferencias = RUTA_PREFERENCIAS.fullmatch(path)
-            if match_preferencias is not None:
-                proyecto_id = match_preferencias["proyecto_id"]
-                frm_espacios = self._server.context.frm_espacios
-                if method == "GET":
-                    result = frm_espacios.obtener_preferencias(self._usuario_actual(), proyecto_id)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if method == "PUT":
-                    if not self._check_mutation():
+                    if path == "/api/plans" and metodo == "POST":
+                        body = self._leer_json()
+                        plan = plan_store.create_plan(
+                            name=str(body.get("name", "Mi primer plano")),
+                            plan_type=str(body.get("planType", "single")),
+                            units=str(body.get("units", "ft-in")),
+                            data=body.get("data"),
+                            pinned=bool(body.get("pinned", False)),
+                        )
+                        self._enviar_json(HTTPStatus.CREATED, plan)
                         return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = frm_espacios.guardar_preferencias(
-                        self._usuario_actual(), proyecto_id, payload
-                    )
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            match_espacio = RUTA_ESPACIO.fullmatch(path)
-            if match_espacio is not None:
-                proyecto_id = match_espacio["proyecto_id"]
-                espacio_id = match_espacio["espacio_id"]
-                frm_espacios = self._server.context.frm_espacios
-                if method == "PUT":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = frm_espacios.editar_espacio(
-                        self._usuario_actual(), proyecto_id, espacio_id, payload
-                    )
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if method == "DELETE":
-                    if not self._check_mutation(permit_empty_body=True):
-                        return
-                    if self.headers.get("Content-Length", "0") != "0":
-                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
-                        return
-                    result = frm_espacios.eliminar_espacio(
-                        self._usuario_actual(), proyecto_id, espacio_id
-                    )
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            match_espacios = RUTA_ESPACIOS.fullmatch(path)
-            if match_espacios is not None:
-                proyecto_id = match_espacios["proyecto_id"]
-                frm_espacios = self._server.context.frm_espacios
-                if method == "GET":
-                    result = frm_espacios.listar_espacios(self._usuario_actual(), proyecto_id)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if method == "POST":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = frm_espacios.agregar_espacio(
-                        self._usuario_actual(), proyecto_id, payload
-                    )
-                    self._send_json(HTTPStatus.CREATED, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            if path == "/api/proyectos":
-                if method == "GET":
-                    self._send_json(HTTPStatus.OK, frm_terreno.listar_proyectos(self._usuario_actual()))
-                    return
-                if method == "POST":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = frm_terreno.crear_proyecto(self._usuario_actual(), payload)
-                    self._send_json(HTTPStatus.CREATED, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            match = RUTA_PROYECTO.fullmatch(path)
-            if match is None:
-                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
-                return
-            proyecto_id = match["proyecto_id"]
-
-            if match["terreno"]:
-                if method == "GET":
-                    result = frm_terreno.consultar_terreno(self._usuario_actual(), proyecto_id)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                if method == "PUT":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = frm_terreno.guardar_terreno(self._usuario_actual(), proyecto_id, payload)
-                    self._send_json(HTTPStatus.OK, result)
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            if method == "GET":
-                result = frm_terreno.obtener_proyecto(self._usuario_actual(), proyecto_id)
-                self._send_json(HTTPStatus.OK, result)
-                return
-            if method == "DELETE":
-                if not self._check_mutation(permit_empty_body=True):
-                    return
-                if self.headers.get("Content-Length", "0") != "0":
-                    self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
-                    return
-                result = frm_terreno.eliminar_proyecto(self._usuario_actual(), proyecto_id)
-                self._send_json(HTTPStatus.OK, result)
-                return
-            self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-
-
-        def _dispatch_planos(self, method: str, path: str) -> None:
-            planos = self._server.context.planos
-            if path == "/api/plans":
-                if method == "GET":
-                    query = parse_qs(urlsplit(self.path).query)
-                    datos = planos.listar(
-                        self._usuario_actual(),
-                        search=query.get("search", [""])[0],
-                        plan_type=query.get("type", ["all"])[0],
-                        sort=query.get("sort", ["updated"])[0],
-                    )
-                    self._send_json(HTTPStatus.OK, datos)
-                    return
-                if method == "POST":
-                    usuario = self._usuario_actual()
-                    if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
-                        return
-                    payload = self._read_json()
-                    if payload is not None:
-                        self._send_json(HTTPStatus.CREATED, planos.crear(usuario, payload))
-                    return
-                self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                return
-
-            match = RUTA_PLANO.fullmatch(path)
-            if match is None:
-                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
-                return
-
-            usuario = self._usuario_actual()
-            plan_id, accion = match["plan_id"], match["accion"]
-            if accion == "permissions":
-                if method == "GET":
-                    self._send_json(HTTPStatus.OK, planos.listar_permisos(usuario, plan_id))
-                    return
-                if method == "PUT":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is not None:
-                        self._send_json(HTTPStatus.OK, planos.guardar_permiso(usuario, plan_id, payload))
-                    return
-            elif accion == "duplicate":
-                if method == "POST":
-                    if not self._check_mutation(permit_empty_body=True):
-                        return
-                    if int(self.headers.get("Content-Length", "0")):
-                        payload = self._read_json()
-                        if payload is None:
+                    if path.endswith("/duplicate") and metodo == "POST":
+                        plan_id = unquote(path[len("/api/plans/") : -len("/duplicate")].strip("/"))
+                        dup = plan_store.duplicate_plan(plan_id)
+                        if not dup:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
                             return
-                        if payload:
-                            self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo debe estar vacío.")
+                        self._enviar_json(HTTPStatus.CREATED, dup)
+                        return
+                    plan_id = unquote(path[len("/api/plans/") :].strip("/"))
+                    if metodo == "GET":
+                        plan = plan_store.get_plan(plan_id)
+                        if not plan:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
                             return
-                    self._send_json(HTTPStatus.CREATED, planos.duplicar(usuario, plan_id))
-                    return
-            elif method == "GET":
-                self._send_json(HTTPStatus.OK, planos.obtener(usuario, plan_id))
-                return
-            elif method in {"PUT", "PATCH"}:
-                if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
-                    return
-                payload = self._read_json()
-                if payload is not None:
-                    self._send_json(HTTPStatus.OK, planos.guardar(usuario, plan_id, payload))
-                return
-            elif method == "DELETE":
-                if not self._check_mutation(permit_empty_body=True):
-                    return
-                if int(self.headers.get("Content-Length", "0")):
-                    self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de DELETE debe estar vacío.")
-                    return
-                self._send_json(HTTPStatus.OK, planos.eliminar(usuario, plan_id))
-                return
-            self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                        self._enviar_json(HTTPStatus.OK, plan)
+                        return
+                    if metodo in ("PUT", "PATCH"):
+                        updated = plan_store.update_plan(plan_id, self._leer_json())
+                        if not updated:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.OK, updated)
+                        return
+                    if metodo == "DELETE":
+                        deleted = plan_store.delete_plan(plan_id)
+                        if not deleted:
+                            self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Plano no encontrado."})
+                            return
+                        self._enviar_json(HTTPStatus.OK, {"deleted": True, "id": plan_id})
+                        return
 
-        def _dispatch(self, method: str) -> None:
-            path = self._api_path()
-            try:
-                if path == "/api/health" and method == "GET":
-                    self._send_json(
+                if path == "/api/export/pdf" and metodo == "POST" and pdf_exporter is not None:
+                    body = self._leer_json()
+                    plan_payload = body.get("plan")
+                    if not isinstance(plan_payload, dict) and body.get("planId") and plan_store is not None:
+                        plan_payload = plan_store.get_plan(str(body["planId"]))
+                    if not isinstance(plan_payload, dict):
+                        self._enviar_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Falta el plano para exportar."})
+                        return
+                    pdf_bytes = pdf_exporter(plan_payload, body.get("options"))
+                    filename = str(plan_payload.get("name", "plano")).strip().replace(" ", "_") or "plano"
+                    self._enviar_archivo(pdf_bytes, "application/pdf", f"{filename}.pdf")
+                    return
+
+                # === US-01: Autenticación ===
+                if path == "/api/auth/register" and metodo == "POST":
+                    resp = views.frm_login.registrar_usuario(self._leer_json())
+                    self._enviar_json(HTTPStatus.CREATED, resp)
+                    return
+
+                if path == "/api/auth/login" and metodo == "POST":
+                    resp = views.frm_login.iniciar_sesion(self._leer_json())
+                    self._enviar_json(HTTPStatus.OK, resp)
+                    return
+
+                if path == "/api/auth/logout" and metodo == "POST":
+                    resp = views.frm_login.cerrar_sesion(self._extraer_token())
+                    self._enviar_json(HTTPStatus.OK, resp)
+                    return
+
+                if path == "/api/auth/me" and metodo == "GET":
+                    resp = views.frm_login.obtener_sesion_actual(self._extraer_token())
+                    self._enviar_json(HTTPStatus.OK, resp)
+                    return
+
+                # Todas las rutas siguientes requieren JWT válido
+                usuario = self._autenticar()
+
+                # === Notificaciones (US-09) ===
+                if path == "/api/notificaciones" and metodo == "GET":
+                    self._enviar_json(HTTPStatus.OK, views.frm_generador_layout.listar_notificaciones(usuario["id"]))
+                    return
+
+                m_notif = re.fullmatch(r"/api/notificaciones/([^/]+)/leer", path)
+                if m_notif and metodo == "POST":
+                    self._enviar_json(
                         HTTPStatus.OK,
-                        {"ok": True, "servicio": "Artemus + SpacePlanner 2D"},
+                        views.frm_generador_layout.marcar_notificacion_leida(m_notif.group(1), usuario["id"]),
                     )
                     return
 
-                if (path in ("/", "/propietario", "/arquitecto") or path.startswith("/assets/")) and method == "GET":
-                    from pathlib import Path
-                    import mimetypes
-                    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-                    es_ruta_app = path in ("/", "/propietario", "/arquitecto")
-                    archivo = (dist / ("index.html" if es_ruta_app else path.lstrip("/"))).resolve()
-                    if not archivo.is_relative_to(dist.resolve()):
-                        self._send_error(HTTPStatus.NOT_FOUND, "Archivo no encontrado.")
+                # === Proyectos ===
+                if path == "/api/proyectos":
+                    if metodo == "GET":
+                        self._enviar_json(HTTPStatus.OK, views.frm_terreno.listar_proyectos(usuario))
                         return
-                    if archivo.is_file():
-                        contenido = archivo.read_bytes()
-                        mime = "text/html; charset=utf-8" if es_ruta_app else mimetypes.guess_type(archivo.name)[0] or "application/octet-stream"
-                    elif es_ruta_app:
-                        contenido = b'<!doctype html><html lang="es"><title>Artemus</title><body>Artemus API. Inicie el frontend con npm --prefix frontend run dev.</body></html>'
-                        mime = "text/html; charset=utf-8"
-                    else:
-                        self._send_error(HTTPStatus.NOT_FOUND, "Archivo no encontrado.")
+                    if metodo == "POST":
+                        if usuario["rol"] != "PROPIETARIO":
+                            raise ErrorAutorizacion("Solo los propietarios pueden crear proyectos residenciales.")
+                        self._enviar_json(HTTPStatus.CREATED, views.frm_terreno.crear_proyecto(usuario, self._leer_json()))
                         return
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", mime)
-                    self.send_header("Content-Length", str(len(contenido)))
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.end_headers()
-                    self.wfile.write(contenido)
+
+                m_proj = re.fullmatch(r"/api/proyectos/([^/]+)", path)
+                if m_proj:
+                    pid = m_proj.group(1)
+                    if metodo == "GET":
+                        self._enviar_json(HTTPStatus.OK, views.frm_terreno.obtener_proyecto(pid, usuario))
+                        return
+                    if metodo == "DELETE":
+                        self._enviar_json(HTTPStatus.OK, views.frm_terreno.eliminar_proyecto(pid, usuario))
+                        return
+
+                # === US-02: Terreno ===
+                m_terr = re.fullmatch(r"/api/proyectos/([^/]+)/terreno", path)
+                if m_terr:
+                    pid = m_terr.group(1)
+                    if metodo == "GET":
+                        self._verificar_acceso_proyecto(pid, usuario)
+                        self._enviar_json(HTTPStatus.OK, views.frm_terreno.consultar_terreno(pid))
+                        return
+                    if metodo in ("POST", "PUT"):
+                        self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                        self._enviar_json(HTTPStatus.OK, views.frm_terreno.guardar_terreno(pid, self._leer_json()))
+                        return
+
+                # === US-03: Espacios ===
+                m_esp = re.fullmatch(r"/api/proyectos/([^/]+)/espacios", path)
+                if m_esp:
+                    pid = m_esp.group(1)
+                    if metodo == "GET":
+                        self._verificar_acceso_proyecto(pid, usuario)
+                        self._enviar_json(HTTPStatus.OK, views.frm_espacios.listar_espacios(pid))
+                        return
+                    if metodo == "POST":
+                        self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                        self._enviar_json(HTTPStatus.CREATED, views.frm_espacios.agregar_espacio(pid, self._leer_json()))
+                        return
+
+                m_esp_id = re.fullmatch(r"/api/proyectos/([^/]+)/espacios/([^/]+)", path)
+                if m_esp_id:
+                    pid, eid = m_esp_id.group(1), m_esp_id.group(2)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    if metodo == "PUT":
+                        self._enviar_json(HTTPStatus.OK, views.frm_espacios.editar_espacio(pid, eid, self._leer_json()))
+                        return
+                    if metodo == "DELETE":
+                        self._enviar_json(HTTPStatus.OK, views.frm_espacios.eliminar_espacio(pid, eid))
+                        return
+
+                # === US-04: Preferencias ===
+                m_pref = re.fullmatch(r"/api/proyectos/([^/]+)/preferencias", path)
+                if m_pref:
+                    pid = m_pref.group(1)
+                    if metodo == "GET":
+                        self._verificar_acceso_proyecto(pid, usuario)
+                        self._enviar_json(HTTPStatus.OK, views.frm_espacios.obtener_preferencias(pid))
+                        return
+                    if metodo in ("POST", "PUT"):
+                        self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                        self._enviar_json(HTTPStatus.OK, views.frm_espacios.guardar_preferencias(pid, self._leer_json()))
+                        return
+
+                # === US-10: Resumen ===
+                m_res = re.fullmatch(r"/api/proyectos/([^/]+)/resumen", path)
+                if m_res and metodo == "GET":
+                    pid = m_res.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario)
+                    self._enviar_json(HTTPStatus.OK, views.frm_espacios.consultar_resumen(pid))
                     return
 
-                notificacion = re.fullmatch(r"/api/notificaciones/([A-Za-z0-9-]{1,64})/leer", path)
-                if path == "/api/notificaciones" or notificacion:
-                    usuario = self._usuario_actual()
-                    frm = self._server.context.frm_generador_layout
-                    if path == "/api/notificaciones" and method == "GET":
-                        self._send_json(HTTPStatus.OK, frm.listar_notificaciones(usuario))
-                    elif notificacion and method == "POST":
-                        if not self._read_empty_body("El cuerpo debe estar vacío."):
-                            return
-                        self._send_json(HTTPStatus.OK, frm.marcar_notificacion_leida(usuario, notificacion[1]))
-                    else:
-                        self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                # === US-05/06/07: Propuesta y versiones 2D ===
+                m_prop = re.fullmatch(r"/api/proyectos/([^/]+)/propuesta", path)
+                if m_prop and metodo == "GET":
+                    pid = m_prop.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario)
+                    self._enviar_json(HTTPStatus.OK, views.frm_generador_layout.listar_versiones(pid))
                     return
 
-                if path == "/api/auth/register" and method == "POST":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = self._server.context.frm_login.registrar_usuario(payload)
-                    token = str(result.pop("token"))
-                    self._send_json(
+                m_comp = re.fullmatch(r"/api/proyectos/([^/]+)/propuesta/comparar", path)
+                if m_comp and metodo == "GET":
+                    pid = m_comp.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario)
+                    v1 = qs.get("v1", [""])[0]
+                    v2 = qs.get("v2", [""])[0]
+                    self._enviar_json(
+                        HTTPStatus.OK,
+                        views.frm_generador_layout.comparar_versiones(pid, v1, v2),
+                    )
+                    return
+
+                m_gen = re.fullmatch(r"/api/proyectos/([^/]+)/propuesta/generar", path)
+                if m_gen and metodo == "POST":
+                    pid = m_gen.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    self._enviar_json(HTTPStatus.CREATED, views.frm_generador_layout.generar_layout(pid))
+                    return
+
+                m_regen = re.fullmatch(r"/api/proyectos/([^/]+)/propuesta/regenerar", path)
+                if m_regen and metodo == "POST":
+                    pid = m_regen.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    self._enviar_json(HTTPStatus.CREATED, views.frm_generador_layout.regenerar_layout(pid))
+                    return
+
+                m_edit = re.fullmatch(r"/api/proyectos/([^/]+)/versiones/([^/]+)/editar", path)
+                if m_edit and metodo == "POST":
+                    pid, vid = m_edit.group(1), m_edit.group(2)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    body = self._leer_json()
+                    self._enviar_json(
                         HTTPStatus.CREATED,
-                        result,
-                        set_cookie=self._session_cookie(token),
+                        views.frm_generador_layout.editar_layout(pid, vid, body.get("espacios", [])),
                     )
                     return
 
-                if path == "/api/auth/login" and method == "POST":
-                    if not self._check_mutation():
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    result = self._server.context.frm_login.iniciar_sesion(payload)
-                    token = str(result.pop("token"))
-                    self._send_json(HTTPStatus.OK, result, set_cookie=self._session_cookie(token))
+                m_rest = re.fullmatch(r"/api/proyectos/([^/]+)/versiones/([^/]+)/restaurar", path)
+                if m_rest and metodo == "POST":
+                    pid, vid = m_rest.group(1), m_rest.group(2)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    self._enviar_json(
+                        HTTPStatus.CREATED,
+                        views.frm_generador_layout.restaurar_version(pid, vid),
+                    )
                     return
 
-                if path == "/api/auth/logout" and method == "POST":
-                    if not self._check_mutation(permit_empty_body=True):
-                        return
-                    payload = self._read_json(permit_empty_body=True)
-                    if self.headers.get("Content-Length", "0") != "0" and payload is None:
-                        return
-                    if payload not in (None, {}):
-                        self._send_error(HTTPStatus.BAD_REQUEST, "El cuerpo de logout debe estar vacío.")
-                        return
-                    self._server.context.frm_login.cerrar_sesion(self._cookie_token())
-                    self._send_json(
+                m_acep = re.fullmatch(r"/api/proyectos/([^/]+)/versiones/([^/]+)/aceptar", path)
+                if m_acep and metodo == "POST":
+                    pid, vid = m_acep.group(1), m_acep.group(2)
+                    self._verificar_acceso_proyecto(pid, usuario, solo_propietario=True)
+                    body = self._leer_json()
+                    self._enviar_json(
                         HTTPStatus.OK,
-                        {"ok": True},
-                        set_cookie=self._session_cookie("", clear=True),
+                        views.frm_generador_layout.aceptar_version(
+                            pid, vid, confirmado=bool(body.get("confirmado", False))
+                        ),
                     )
                     return
 
-                if path == "/api/auth/me" and method == "GET":
-                    result = self._server.context.frm_login.obtener_sesion_actual(self._cookie_token())
-                    self._send_json(HTTPStatus.OK, result)
+                # === US-08: Exportación PDF / DXF ===
+                m_exp_list = re.fullmatch(r"/api/proyectos/([^/]+)/exportaciones", path)
+                if m_exp_list and metodo == "GET":
+                    pid = m_exp_list.group(1)
+                    self._verificar_acceso_proyecto(pid, usuario)
+                    self._enviar_json(HTTPStatus.OK, views.frm_generador_layout.listar_exportaciones(pid))
                     return
 
-                if path.startswith("/api/auth/"):
-                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                m_exp = re.fullmatch(r"/api/proyectos/([^/]+)/exportar/(pdf|dxf)", path, re.IGNORECASE)
+                if m_exp and metodo == "GET":
+                    pid, fmt = m_exp.group(1), m_exp.group(2).upper()
+                    self._verificar_acceso_proyecto(pid, usuario)
+                    vid = qs.get("version_id", [None])[0]
+                    res = views.frm_generador_layout.exportar_archivo(pid, fmt, version_id=vid)
+                    self._enviar_archivo(res["contenido"], res["mime_type"], res["nombre_archivo"])
                     return
 
-                if path == "/api/export/pdf":
-                    if method != "POST":
-                        self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
-                        return
-                    self._usuario_actual()
-                    if not self._check_mutation(max_body_bytes=MAX_PLAN_BODY_BYTES):
-                        return
-                    payload = self._read_json()
-                    if payload is None:
-                        return
-                    options = payload.get("options", {})
-                    contenido = self._server.context.planos.generar_pdf(
-                        payload.get("plan"), options
+                # === US-09: Revisión por arquitecto ===
+                m_aud = re.fullmatch(r"/api/proyectos/([^/]+)/auditoria", path)
+                if m_aud and metodo == "GET":
+                    pid = m_aud.group(1)
+                    self._enviar_json(
+                        HTTPStatus.OK,
+                        views.frm_generador_layout.obtener_ficha_auditoria(pid, usuario),
                     )
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "application/pdf")
-                    self.send_header("Content-Disposition", 'attachment; filename="plano.pdf"')
-                    self.send_header("Content-Length", str(len(contenido)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.end_headers()
-                    self.wfile.write(contenido)
                     return
 
-                if path == "/api/plans" or path.startswith("/api/plans/"):
-                    self._dispatch_planos(method, path)
+                m_rev = re.fullmatch(r"/api/proyectos/([^/]+)/revision", path)
+                if m_rev and metodo == "POST":
+                    pid = m_rev.group(1)
+                    self._enviar_json(
+                        HTTPStatus.CREATED,
+                        views.frm_generador_layout.registrar_revision(pid, usuario, self._leer_json()),
+                    )
                     return
 
-                if path == "/api/proyectos" or path.startswith("/api/proyectos/"):
-                    self._dispatch_proyectos(method, path)
-                    return
+                self._enviar_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Ruta API no encontrada."})
 
-                self._send_error(HTTPStatus.NOT_FOUND, "Ruta API no encontrada.")
-            except ErrorAutenticacion as exc:
-                self._send_error(HTTPStatus.UNAUTHORIZED, str(exc))
-            except ErrorConflictoPlan as exc:
-                self._send_error(HTTPStatus.CONFLICT, str(exc))
-            except ErrorPermiso as exc:
-                self._send_error(HTTPStatus.FORBIDDEN, str(exc))
-            except ErrorNoEncontrado as exc:
-                self._send_error(HTTPStatus.NOT_FOUND, str(exc))
-            except ErrorValidacion as exc:
-                payload: dict[str, object] = {"ok": False, "error": str(exc)}
-                if exc.campos:
-                    payload["campos"] = exc.campos
-                if exc.detalles:
-                    payload["detalles"] = exc.detalles
-                self._send_json(HTTPStatus.BAD_REQUEST, payload)
-            except ErrorNegocio as exc:
-                payload = {"ok": False, "error": str(exc)}
-                if exc.detalles:
-                    payload["detalles"] = exc.detalles
-                self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, payload)
+            except ErrorArtemus as exc:
+                self._enviar_json(exc.status_code, exc.a_dict())
             except Exception:
-                self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Error interno del servidor.")
+                # Nunca exponer trazas ni detalles internos del servidor al cliente (US-01 AC1)
+                self._enviar_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": "Ocurrió un error interno al procesar la solicitud."},
+                )
 
         def do_GET(self) -> None:
-            self._dispatch("GET")
+            self._manejar("GET")
 
         def do_POST(self) -> None:
-            self._dispatch("POST")
+            self._manejar("POST")
 
         def do_PUT(self) -> None:
-            self._dispatch("PUT")
+            self._manejar("PUT")
 
         def do_PATCH(self) -> None:
-            self._dispatch("PATCH")
+            self._manejar("PATCH")
 
         def do_DELETE(self) -> None:
-            self._dispatch("DELETE")
+            self._manejar("DELETE")
 
-    try:
-        return _ArtemusHTTPServer(
-            (host, port),
-            ArtemusRequestHandler,
-            context,
-            cookie_secure=secure_cookie,
-            allowed_origins=trusted_origins,
-        )
-    except Exception:
-        context.cerrar()
-        raise
+        def do_OPTIONS(self) -> None:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
-
-def main(argv: list[str] | None = None) -> int:
-    """Keep the historical module entry point while the CLI lives in app.py."""
-    from app import main as app_main
-
-    return app_main(argv)
-
-
-if __name__ == "__main__":
-    main()
+    return ThreadingHTTPServer((host, port), ArtemusRequestHandler)

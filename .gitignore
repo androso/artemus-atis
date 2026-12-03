@@ -1,10 +1,19 @@
 __pycache__/
 *.py[cod]
-/artemus.db
-/artemus.db-shm
-/artemus.db-wal
-/.coverage
-/exports/
-/spaceplanner.db
-/spaceplanner.db-shm
-/spaceplanner.db-wal
+*$py.class
+*.db
+*.db-journal
+*.db-wal
+exports/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+.DS_Store
+Spaceplanner feature map - Grok Bot.pdf
+space-planner.mp4
+atis-project-docs.zip

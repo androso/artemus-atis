@@ -231,7 +231,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
 
   const isInputFocused = () => {
     const tag = document.activeElement?.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || !!document.querySelector('dialog[open]');
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   };
 
   // Zoom-to-fit logic
@@ -407,8 +407,7 @@ export const FloorPlanCanvas: React.FC<FloorPlanCanvasProps> = ({
       if (hit) {
         const style = getActiveOpeningStyle();
         const wLen = wallLength(hit.wall);
-        if (wLen < 20) return;
-        const clampedWidth = Math.min(style.widthCm, wLen - 12);
+        const clampedWidth = Math.min(style.widthCm, Math.max(40, wLen - 14));
         const clampedOffset = Math.max(
           clampedWidth / 2 + 6,
           Math.min(wLen - clampedWidth / 2 - 6, hit.offsetCm)

@@ -1,271 +1,254 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowRight, Hammer, Home } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { LogIn, ShieldCheck, UserPlus, X } from 'lucide-react';
 import { ArtemusApiError, loginArtemus, registerArtemus } from '../api/artemusClient';
-import type { ArtemusRole, AuthSession } from '../types/artemus';
-import {
-  validateAuthForm,
-  type AuthField,
-  type AuthFieldErrors,
-  type AuthFormMode,
-  type AuthFormValues,
-} from '../auth/validation';
+import type { ArtemusRole, ArtemusUser } from '../types/artemus';
 
 interface AuthModalProps {
-  onAuthenticated: (session: AuthSession) => void;
+  open: boolean;
+  onClose: () => void;
+  onAuthenticated: (user: ArtemusUser) => void;
 }
 
-interface DemoAccount {
-  correo: string;
-  contrasena: string;
+const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+
+function validatePassword(pw: string): string | null {
+  if (pw.length < 8) return 'La contraseña debe tener al menos 8 caracteres.';
+  if (!/[A-Z]/.test(pw)) return 'Debe incluir al menos una letra mayúscula.';
+  if (!/[0-9]/.test(pw)) return 'Debe incluir al menos un número.';
+  if (!/[^A-Za-z0-9]/.test(pw)) return 'Debe incluir al menos un símbolo especial.';
+  return null;
 }
 
-const DEMO_ACCOUNTS: Record<ArtemusRole, DemoAccount> = {
-  PROPIETARIO: {
-    correo: 'propietario@artemus.app',
-    contrasena: 'Artemus2026!',
-  },
-  ARQUITECTO: {
-    correo: 'arquitecto@artemus.app',
-    contrasena: 'Artemus2026!',
-  },
-};
+export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthenticated }) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [nombre, setNombre] = useState('');
+  const [correo, setCorreo] = useState('');
+  const [contrasena, setContrasena] = useState('');
+  const [rol, setRol] = useState<ArtemusRole>('PROPIETARIO');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-const INITIAL_VALUES: AuthFormValues = {
-  nombre_completo: '',
-  correo: '',
-  contrasena: '',
-  rol: 'PROPIETARIO',
-};
-
-const AUTH_FIELDS: readonly AuthField[] = ['nombre_completo', 'correo', 'contrasena'];
-
-/** Keep the server's per-field errors (`campos`) that belong to this form. */
-function pickAuthFieldErrors(campos: Record<string, string>): AuthFieldErrors {
-  const errors: AuthFieldErrors = {};
-  for (const field of AUTH_FIELDS) {
-    if (campos[field]) {
-      errors[field] = campos[field];
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open) {
+      setError(null);
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
     }
-  }
-  return errors;
-}
+  }, [open]);
 
-function getErrorMessage(error: unknown): string {
-  if (error instanceof ArtemusApiError) {
-    return error.message;
-  }
-  return 'No se pudo conectar con Artemus. Inténtalo de nuevo.';
-}
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
 
-export default function AuthModal({ onAuthenticated }: AuthModalProps) {
-  const [mode, setMode] = useState<AuthFormMode>('login');
-  const [values, setValues] = useState<AuthFormValues>(INITIAL_VALUES);
-  const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  function clearFieldError(field: AuthField) {
-    setFieldErrors((previous) => {
-      const next = { ...previous };
-      delete next[field];
-      return next;
-    });
-  }
-
-  function updateField<Field extends keyof AuthFormValues>(field: Field, value: AuthFormValues[Field]) {
-    setValues((previous) => ({ ...previous, [field]: value }));
-    if (field === 'correo' || field === 'contrasena' || field === 'nombre_completo') {
-      clearFieldError(field);
-    }
-    setServerError(null);
-  }
-
-  async function submitLogin(correo: string, contrasena: string) {
-    setIsSubmitting(true);
-    setServerError(null);
-    try {
-      onAuthenticated(await loginArtemus({ correo, contrasena }));
-    } catch (error: unknown) {
-      setServerError(getErrorMessage(error));
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const errors = validateAuthForm(mode, values);
-    setFieldErrors(errors);
-    setServerError(null);
-    if (Object.keys(errors).length > 0) {
+    const trimmedEmail = correo.trim();
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      setError('Ingresa un correo electrónico con formato válido.');
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      if (mode === 'register') {
-        const session = await registerArtemus({
-          nombre_completo: values.nombre_completo.trim(),
-          correo: values.correo.trim().toLowerCase(),
-          contrasena: values.contrasena,
-          rol: values.rol,
-        });
-        onAuthenticated(session);
-      } else {
-        const session = await loginArtemus({
-          correo: values.correo.trim().toLowerCase(),
-          contrasena: values.contrasena,
-        });
-        onAuthenticated(session);
+    if (mode === 'register') {
+      if (nombre.trim().length < 2) {
+        setError('Ingresa tu nombre completo.');
+        return;
       }
-    } catch (error: unknown) {
-      if (error instanceof ArtemusApiError) {
-        setFieldErrors(pickAuthFieldErrors(error.campos));
+      const pwErr = validatePassword(contrasena);
+      if (pwErr) {
+        setError(pwErr);
+        return;
       }
-      setServerError(getErrorMessage(error));
-    } finally {
-      setIsSubmitting(false);
+    } else if (!contrasena) {
+      setError('Ingresa tu contraseña.');
+      return;
     }
-  }
 
-  function handleDemoSignIn(role: ArtemusRole) {
-    const account = DEMO_ACCOUNTS[role];
-    void submitLogin(account.correo, account.contrasena);
-  }
+    setBusy(true);
+    try {
+      const resp =
+        mode === 'login'
+          ? await loginArtemus(trimmedEmail, contrasena)
+          : await registerArtemus({
+              nombre_completo: nombre.trim(),
+              correo: trimmedEmail,
+              contrasena,
+              rol,
+            });
+      onAuthenticated(resp.usuario);
+      onClose();
+    } catch (err) {
+      if (err instanceof ArtemusApiError) {
+        setError(err.message);
+      } else {
+        setError('No se pudo conectar con el servidor.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  function fieldError(field: AuthField): string | undefined {
-    return fieldErrors[field];
-  }
+  const quickDemoLogin = async (demoEmail: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const resp = await loginArtemus(demoEmail, 'Artemus2026!');
+      onAuthenticated(resp.usuario);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al iniciar sesión demo.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <section className="auth-card" aria-labelledby="auth-title">
-      <div className="auth-heading">
-        <h1 id="auth-title">{mode === 'login' ? 'Iniciar sesión' : 'Crea tu cuenta'}</h1>
+    <dialog
+      ref={dialogRef}
+      className="sp-dialog artemus-auth-dialog"
+      aria-labelledby="auth-modal-title"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+    >
+      <div className="dialog-header">
+        <div>
+          <h2 id="auth-modal-title" className="dialog-title">
+            {mode === 'login' ? 'Iniciar sesión en Artemus' : 'Crear cuenta en Artemus'}
+          </h2>
+          <p className="dialog-subtitle">
+            Accede a tus proyectos residenciales, requisitos 2D y revisión arquitectónica.
+          </p>
+        </div>
+        <button type="button" className="icon-btn-sm" onClick={onClose} aria-label="Cerrar">
+          <X size={16} />
+        </button>
       </div>
 
-      <div className="auth-tabs" role="tablist" aria-label="Acceso a Artemus">
+      <div className="artemus-auth-tabs">
         <button
           type="button"
-          role="tab"
-          aria-selected={mode === 'login'}
-          className={mode === 'login' ? 'auth-tab active' : 'auth-tab'}
+          className={`artemus-tab-btn ${mode === 'login' ? 'active' : ''}`}
           onClick={() => {
             setMode('login');
-            setFieldErrors({});
-            setServerError(null);
+            setError(null);
           }}
         >
-          Iniciar sesión
+          <LogIn size={14} />
+          <span>Iniciar sesión</span>
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={mode === 'register'}
-          className={mode === 'register' ? 'auth-tab active' : 'auth-tab'}
+          className={`artemus-tab-btn ${mode === 'register' ? 'active' : ''}`}
           onClick={() => {
             setMode('register');
-            setFieldErrors({});
-            setServerError(null);
+            setError(null);
           }}
         >
-          Registrarse
+          <UserPlus size={14} />
+          <span>Registrarse</span>
         </button>
       </div>
 
-      <form className="auth-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
+      <form className="dialog-body" onSubmit={handleSubmit}>
+        {error && (
+          <div className="artemus-alert artemus-alert-error" role="alert">
+            {error}
+          </div>
+        )}
+
         {mode === 'register' && (
-          <label className="field" htmlFor="nombre_completo">
-            <span>Nombre completo</span>
+          <label className="form-field">
+            <span className="form-label">Nombre completo</span>
             <input
-              id="nombre_completo"
-              name="nombre_completo"
-              autoComplete="name"
-              value={values.nombre_completo}
-              onChange={(event) => updateField('nombre_completo', event.currentTarget.value)}
-              aria-invalid={Boolean(fieldError('nombre_completo'))}
-              aria-describedby={fieldError('nombre_completo') ? 'nombre-error' : undefined}
+              type="text"
+              className="form-input"
+              placeholder="Ej. Steisy Benítez"
+              value={nombre}
+              onChange={(e) => setNombre(e.target.value)}
+              required
             />
-            {fieldError('nombre_completo') && <span className="field-error" id="nombre-error">{fieldError('nombre_completo')}</span>}
           </label>
         )}
 
-        <label className="field" htmlFor="correo">
-          <span>Correo electrónico</span>
+        <label className="form-field">
+          <span className="form-label">Correo electrónico</span>
           <input
-            id="correo"
-            name="correo"
             type="email"
-            autoComplete="email"
-            inputMode="email"
-            value={values.correo}
-            onChange={(event) => updateField('correo', event.currentTarget.value)}
-            aria-invalid={Boolean(fieldError('correo'))}
-            aria-describedby={fieldError('correo') ? 'correo-error' : undefined}
+            className="form-input"
+            placeholder="correo@ejemplo.com"
+            value={correo}
+            onChange={(e) => setCorreo(e.target.value)}
+            required
           />
-          {fieldError('correo') && <span className="field-error" id="correo-error">{fieldError('correo')}</span>}
         </label>
 
-        <label className="field" htmlFor="contrasena">
-          <span>Contraseña</span>
+        <label className="form-field">
+          <span className="form-label">Contraseña</span>
           <input
-            id="contrasena"
-            name="contrasena"
             type="password"
-            autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-            value={values.contrasena}
-            onChange={(event) => updateField('contrasena', event.currentTarget.value)}
-            aria-invalid={Boolean(fieldError('contrasena'))}
-            aria-describedby={fieldError('contrasena') ? 'contrasena-error' : mode === 'register' ? 'password-hint' : undefined}
+            className="form-input"
+            placeholder="Mínimo 8 caracteres, 1 mayúscula, 1 número, 1 símbolo"
+            value={contrasena}
+            onChange={(e) => setContrasena(e.target.value)}
+            required
           />
-          {fieldError('contrasena') && <span className="field-error" id="contrasena-error">{fieldError('contrasena')}</span>}
-          {!fieldError('contrasena') && (
-            <span className="field-hint" id="password-hint">Mínimo 8 caracteres, una mayúscula, un número y un símbolo.</span>
-          )}
         </label>
 
         {mode === 'register' && (
-          <label className="field" htmlFor="rol">
-            <span>Rol</span>
+          <label className="form-field">
+            <span className="form-label">Rol en el sistema</span>
             <select
-              id="rol"
-              name="rol"
-              value={values.rol}
-              onChange={(event) => {
-                const role = event.currentTarget.value;
-                if (role === 'PROPIETARIO' || role === 'ARQUITECTO') {
-                  updateField('rol', role);
-                }
-              }}
+              className="form-select"
+              value={rol}
+              onChange={(e) => setRol(e.target.value as ArtemusRole)}
             >
-              <option value="PROPIETARIO">Propietario</option>
-              <option value="ARQUITECTO">Arquitecto</option>
+              <option value="PROPIETARIO">Propietario (crear proyectos y layouts)</option>
+              <option value="ARQUITECTO">Arquitecto (auditoría técnica y dictámenes)</option>
             </select>
           </label>
         )}
 
-        {serverError && <p className="auth-error" role="alert">{serverError}</p>}
+        <div className="dialog-footer" style={{ padding: 0, borderTop: 'none', marginTop: 8 }}>
+          <button type="button" className="btn-ghost-sm" onClick={onClose}>
+            Cancelar
+          </button>
+          <button type="submit" className="btn-navy-primary" disabled={busy}>
+            <ShieldCheck size={15} />
+            <span>
+              {busy
+                ? 'Validando...'
+                : mode === 'login'
+                ? 'Iniciar sesión'
+                : 'Crear cuenta'}
+            </span>
+          </button>
+        </div>
 
-        <button className="button button-primary auth-submit" type="submit" disabled={isSubmitting}>
-          {isSubmitting ? 'Conectando…' : mode === 'login' ? 'Iniciar sesión' : 'Crear cuenta'}
-          {!isSubmitting && <ArrowRight size={17} aria-hidden="true" />}
-        </button>
-      </form>
-
-      {mode === 'login' && (
-        <div className="demo-access" aria-label="Acceso de demostración">
-          <div className="demo-divider"><span>O prueba una cuenta demo</span></div>
-          <div className="demo-buttons">
-            <button className="button button-demo" type="button" disabled={isSubmitting} onClick={() => handleDemoSignIn('PROPIETARIO')}>
-              <Home size={16} aria-hidden="true" /> Propietario demo
+        <div className="artemus-demo-box">
+          <div className="artemus-demo-title">Acceso rápido de demostración</div>
+          <div className="artemus-demo-actions">
+            <button
+              type="button"
+              className="btn-ghost-xs"
+              disabled={busy}
+              onClick={() => quickDemoLogin('propietario@artemus.app')}
+            >
+              Propietario demo
             </button>
-            <button className="button button-demo" type="button" disabled={isSubmitting} onClick={() => handleDemoSignIn('ARQUITECTO')}>
-              <Hammer size={16} aria-hidden="true" /> Arquitecto demo
+            <button
+              type="button"
+              className="btn-ghost-xs"
+              disabled={busy}
+              onClick={() => quickDemoLogin('arquitecto@artemus.app')}
+            >
+              Arquitecto demo
             </button>
           </div>
-          <p>Las cuentas de demostración requieren datos de prueba configurados en el servidor.</p>
         </div>
-      )}
-
-    </section>
+      </form>
+    </dialog>
   );
-}
+};

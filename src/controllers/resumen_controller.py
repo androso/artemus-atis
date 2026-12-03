@@ -1,240 +1,202 @@
-"""Read-only project readiness summary (US-10)."""
+"""Controlador del resumen consolidado de requisitos del proyecto (US-10)."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from src.models.conexion import ConexionBD
 from src.models.espacio_dao import EspacioDAO
 from src.models.preferencias_dao import PreferenciasDAO
+from src.models.propuesta_dao import PropuestaDAO
+from src.models.proyecto_dao import ProyectoDAO
+from src.models.revision_dao import RevisionDAO
 from src.models.terreno_dao import TerrenoDAO
+from src.models.version_layout_dao import VersionLayoutDAO
 
-from .espacio_controller import EspacioController
-from .propuesta_controller import PropuestaController
-from .proyecto_controller import ProyectoController
-from .terreno_controller import MARGEN_CONSISTENCIA_DEFECTO, TerrenoController
+from .exceptions import ErrorNoEncontrado
+from .terreno_controller import TerrenoController
 
 
 class ResumenController:
-    """Consolidate saved project requirements without changing project state."""
+    """Consolida terreno, espacios y preferencias, detecta alertas y enlaza bloques de edición."""
 
-    def __init__(
-        self,
-        conexion_bd: ConexionBD,
-        proyecto_controller: ProyectoController | None = None,
-        margen_consistencia: float = MARGEN_CONSISTENCIA_DEFECTO,
-    ) -> None:
-        if not 0 <= margen_consistencia < 1:
-            raise ValueError("margen_consistencia debe estar entre 0 y 1.")
+    def __init__(self, conexion_bd: ConexionBD, margen_tolerancia_area: float = 0.10) -> None:
         self._bd = conexion_bd
-        self._proyectos = proyecto_controller or ProyectoController(conexion_bd)
-        self._terrenos = TerrenoDAO(conexion_bd)
-        self._espacios = EspacioDAO(conexion_bd)
-        self._preferencias = PreferenciasDAO(conexion_bd)
-        self._margen_consistencia = margen_consistencia
+        self._proyecto_dao = ProyectoDAO(conexion_bd)
+        self._terreno_dao = TerrenoDAO(conexion_bd)
+        self._espacio_dao = EspacioDAO(conexion_bd)
+        self._preferencias_dao = PreferenciasDAO(conexion_bd)
+        self._propuesta_dao = PropuestaDAO(conexion_bd)
+        self._version_dao = VersionLayoutDAO(conexion_bd)
+        self._revision_dao = RevisionDAO(conexion_bd)
+        self._margen_tolerancia_area = margen_tolerancia_area
 
-    @staticmethod
-    def _alerta(nivel: str, seccion: str, mensaje: str) -> dict[str, str]:
-        return {"nivel": nivel, "seccion": seccion, "mensaje": mensaje}
+    def obtener_resumen(self, proyecto_id: str) -> dict[str, Any]:
+        proyecto = self._proyecto_dao.obtener_por_id(proyecto_id)
+        if not proyecto:
+            raise ErrorNoEncontrado("Proyecto no encontrado.")
 
-    @staticmethod
-    def _preferencias_publicas(
-        preferencias: dict[str, Any] | None,
-        espacios: list[dict[str, Any]],
-    ) -> dict[str, Any] | None:
-        if preferencias is None:
-            return None
-        return {
-            "estilo": preferencias["estilo"],
-            "numero_plantas": preferencias["numero_plantas"],
-            "estacionamientos": preferencias["estacionamientos"],
-            "ampliacion": preferencias["ampliacion"],
-            "distribucion_niveles": {
-                espacio["espacio_id"]: espacio["planta_preferida"]
-                for espacio in espacios
+        terreno = self._terreno_dao.obtener_por_proyecto(proyecto_id)
+        espacios = self._espacio_dao.listar_por_proyecto(proyecto_id)
+        preferencias = self._preferencias_dao.obtener_por_proyecto(proyecto_id)
+        propuesta = self._propuesta_dao.obtener_por_proyecto(proyecto_id)
+        versiones = self._version_dao.listar_por_propuesta(propuesta["id"]) if propuesta else []
+        revisiones = self._revision_dao.listar_por_proyecto(proyecto_id)
+
+        alertas: list[dict[str, Any]] = []
+        faltantes: list[str] = []
+
+        area_construible_planta = 0.0
+        if not terreno:
+            faltantes.append("Terreno sin registrar")
+            alertas.append(
+                {
+                    "nivel": "warning",
+                    "seccion": "terreno",
+                    "mensaje": "Falta registrar las dimensiones y orientación del terreno.",
+                }
+            )
+        else:
+            area_calc = round(terreno["frente"] * terreno["fondo"], 2)
+            area_construible_planta = TerrenoController.calcular_area_construible(
+                terreno["frente"], terreno["fondo"], terreno["retiro"]
+            )
+            terreno["area_calculada"] = area_calc
+            terreno["area_construible"] = area_construible_planta
+
+            if area_calc > 0 and abs(terreno["area_total"] - area_calc) / area_calc > self._margen_tolerancia_area:
+                alertas.append(
+                    {
+                        "nivel": "warning",
+                        "seccion": "terreno",
+                        "mensaje": (
+                            f"El área total declarada ({terreno['area_total']:.2f} m²) difiere del "
+                            f"cálculo frente × fondo ({area_calc:.2f} m²)."
+                        ),
+                    }
+                )
+
+        total_espacios_m2 = round(sum(e["cantidad"] * e["area_deseada"] for e in espacios), 2)
+        total_unidades = sum(e["cantidad"] for e in espacios)
+
+        if not espacios:
+            faltantes.append("Espacios y habitaciones sin definir")
+            alertas.append(
+                {
+                    "nivel": "warning",
+                    "seccion": "espacios",
+                    "mensaje": "Aún no ha definido los espacios requeridos para la vivienda.",
+                }
+            )
+        else:
+            tiene_social = any(e["zona"] == "social" for e in espacios)
+            tiene_dorm = any("dormitorio" in e["tipo"].lower() or "habitaci" in e["tipo"].lower() for e in espacios)
+            tiene_bano = any("baño" in e["tipo"].lower() or "bano" in e["tipo"].lower() for e in espacios)
+            if not tiene_social:
+                alertas.append(
+                    {
+                        "nivel": "warning",
+                        "seccion": "espacios",
+                        "mensaje": "Se requiere al menos un espacio en zona social (ej. Sala).",
+                    }
+                )
+            if not tiene_dorm:
+                alertas.append(
+                    {
+                        "nivel": "warning",
+                        "seccion": "espacios",
+                        "mensaje": "Se requiere al menos un dormitorio para generar el layout 2D.",
+                    }
+                )
+            if not tiene_bano:
+                alertas.append(
+                    {
+                        "nivel": "warning",
+                        "seccion": "espacios",
+                        "mensaje": "Se requiere al menos un baño para generar el layout 2D.",
+                    }
+                )
+
+        numero_plantas = preferencias["numero_plantas"] if preferencias else 1
+        if not preferencias:
+            faltantes.append("Preferencias de vivienda sin registrar")
+            alertas.append(
+                {
+                    "nivel": "warning",
+                    "seccion": "preferencias",
+                    "mensaje": "Falta capturar las preferencias de vivienda (estilo, plantas, estacionamientos).",
+                }
+            )
+
+        area_construible_total = round(area_construible_planta * numero_plantas, 2) if terreno else 0.0
+        porcentaje_ocupacion = (
+            round((total_espacios_m2 / area_construible_total) * 100.0, 1)
+            if area_construible_total > 0
+            else 0.0
+        )
+
+        if terreno and total_espacios_m2 > area_construible_total:
+            exceso = round(total_espacios_m2 - area_construible_total, 2)
+            alertas.append(
+                {
+                    "nivel": "warning",
+                    "seccion": "espacios",
+                    "mensaje": (
+                        f"Desproporción detectada: el área solicitada ({total_espacios_m2:.2f} m²) "
+                        f"supera el área construible ({area_construible_total:.2f} m²) por {exceso:.2f} m²."
+                    ),
+                }
+            )
+        elif terreno and espacios and area_construible_total > 0 and porcentaje_ocupacion < 25.0:
+            alertas.append(
+                {
+                    "nivel": "warning",
+                    "seccion": "espacios",
+                    "mensaje": (
+                        f"Subutilización del terreno: el programa ocupa solo el {porcentaje_ocupacion:.1f}% "
+                        "del área construible."
+                    ),
+                }
+            )
+
+        resumen = {
+            "proyecto": {
+                "id": proyecto["id"],
+                "nombre": proyecto["nombre"],
+                "descripcion": proyecto["descripcion"],
+                "estado": proyecto["estado"],
+                "fecha_creacion": proyecto["fecha_creacion"],
+                "propietario_nombre": proyecto.get("propietario_nombre"),
+            },
+            "terreno": terreno,
+            "espacios": {
+                "lista": espacios,
+                "total_unidades": total_unidades,
+                "area_solicitada_total": total_espacios_m2,
+                "area_construible_total": area_construible_total,
+                "porcentaje_ocupacion": porcentaje_ocupacion,
+            },
+            "preferencias": preferencias,
+            "propuesta": propuesta,
+            "total_versiones": len(versiones),
+            "ultima_revision": revisiones[0] if revisiones else None,
+            "faltantes": faltantes,
+            "alertas": alertas,
+            "requisitos_completos": len(faltantes) == 0
+            and not any(
+                "Desproporción" in a["mensaje"] or "Se requiere al menos" in a["mensaje"]
+                for a in alertas
+            ),
+            "enlaces_edicion": {
+                "terreno": {"seccion": "terreno", "etiqueta": "Editar Terreno"},
+                "espacios": {"seccion": "espacios", "etiqueta": "Editar Espacios"},
+                "preferencias": {"seccion": "preferencias", "etiqueta": "Editar Preferencias"},
+                "layout": {"seccion": "layout", "etiqueta": "Ir al Generador 2D"},
             },
         }
 
-    def _alertas_terreno(self, terreno: dict[str, Any] | None) -> list[dict[str, str]]:
-        if terreno is None:
-            return [
-                self._alerta(
-                    "warning",
-                    "terreno",
-                    "Falta registrar las dimensiones y orientación del terreno.",
-                )
-            ]
+        with self._bd.transaccion():
+            self._proyecto_dao.guardar_resumen(proyecto_id, json.dumps(resumen, ensure_ascii=False))
 
-        area_esperada = terreno["frente"] * terreno["fondo"]
-        desviacion = abs(terreno["area_total"] - area_esperada) / area_esperada
-        if desviacion <= self._margen_consistencia:
-            return []
-        return [
-            self._alerta(
-                "warning",
-                "terreno",
-                (
-                    f"El área total ({terreno['area_total']:.2f} m²) difiere {desviacion:.0%} de "
-                    f"frente × fondo ({area_esperada:.2f} m²), más del "
-                    f"{self._margen_consistencia:.0%} permitido. El terreno se guardó como irregular; "
-                    "si es rectangular, revise las medidas."
-                ),
-            )
-        ]
-
-    def obtener_resumen(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
-        """Read a consistent snapshot for the owner or an architect."""
-        with self._bd.bloqueo:
-            proyecto = self._proyectos.verificar_acceso(proyecto_id, usuario)
-            terreno_guardado = self._terrenos.obtener_por_proyecto(proyecto_id)
-            espacios = self._espacios.listar_por_proyecto(proyecto_id)
-            preferencias_guardadas = self._preferencias.obtener_por_proyecto(proyecto_id)
-            area_construible_raw = None
-            if terreno_guardado is not None:
-                area_construible_raw = TerrenoController.calcular_area_construible(
-                    terreno_guardado["frente"],
-                    terreno_guardado["fondo"],
-                    terreno_guardado["area_total"],
-                    terreno_guardado["retiro"],
-                )
-                terreno = {
-                    **terreno_guardado,
-                    "area_construible_planta": round(area_construible_raw, 2),
-                }
-            else:
-                terreno = None
-            preferencias = self._preferencias_publicas(preferencias_guardadas, espacios)
-
-            area_solicitada = round(
-                sum(espacio["cantidad"] * espacio["area_deseada"] for espacio in espacios),
-                2,
-            )
-            total_espacios = sum(espacio["cantidad"] for espacio in espacios)
-
-            area_construible_planta: float | None = None
-            area_construible_total: float | None = None
-            porcentaje_ocupacion: float | None = None
-            if terreno_guardado is not None and area_construible_raw is not None:
-                area_construible_planta = round(area_construible_raw, 2)
-                numero_plantas = (
-                    preferencias_guardadas["numero_plantas"] if preferencias_guardadas is not None else 1
-                )
-                # Match proposal generation, which multiplies the unrounded per-floor area.
-                area_construible_total = round(area_construible_raw * numero_plantas, 2)
-                if area_construible_total > 0:
-                    porcentaje_ocupacion = round(area_solicitada / area_construible_total * 100, 2)
-
-            alertas = self._alertas_terreno(terreno_guardado)
-            if preferencias_guardadas is None:
-                alertas.append(
-                    self._alerta(
-                        "warning",
-                        "preferencias",
-                        "Falta registrar las preferencias de vivienda (estilo, plantas y estacionamientos).",
-                    )
-                )
-
-            requisitos_pendientes = PropuestaController.listar_requisitos_pendientes(
-                terreno_guardado,
-                espacios,
-                preferencias_guardadas,
-            )
-            for seccion, mensaje in requisitos_pendientes:
-                if seccion in {"terreno", "preferencias"}:
-                    # These sections already have a concise alert above.
-                    continue
-                alertas.append(self._alerta("warning", seccion, mensaje))
-            if not espacios:
-                alertas.append(
-                    self._alerta(
-                        "warning",
-                        "espacios",
-                        "Aún no ha definido los espacios requeridos para la vivienda.",
-                    )
-                )
-
-            espacios_bajo_minimo = [
-                espacio
-                for espacio in espacios
-                if espacio["area_deseada"] < EspacioController.obtener_area_minima(espacio["tipo"])
-            ]
-            for espacio in espacios_bajo_minimo:
-                minimo = EspacioController.obtener_area_minima(espacio["tipo"])
-                alertas.append(
-                    self._alerta(
-                        "error",
-                        "espacios",
-                        (
-                            f"{espacio['tipo']} requiere un área mínima de {minimo:g} m²; "
-                            f"el área solicitada es {espacio['area_deseada']:.2f} m²."
-                        ),
-                    )
-                )
-
-            sobreocupado = (
-                area_construible_total is not None and area_solicitada > area_construible_total
-            )
-            if sobreocupado:
-                exceso = round(area_solicitada - area_construible_total, 2)
-                alertas.append(
-                    self._alerta(
-                        "error",
-                        "espacios",
-                        (
-                            f"El área solicitada ({area_solicitada:.2f} m²) supera el área construible "
-                            f"({area_construible_total:.2f} m²) por {exceso:.2f} m². Ajuste los espacios, "
-                            "el número de plantas o los retiros antes de generar."
-                        ),
-                    )
-                )
-            elif espacios and porcentaje_ocupacion is not None:
-                if porcentaje_ocupacion > 85.0:
-                    alertas.append(
-                        self._alerta(
-                            "warning",
-                            "espacios",
-                            (
-                                f"La ocupación es del {porcentaje_ocupacion:.1f}%; reserve superficie "
-                                "adicional para circulación."
-                            ),
-                        )
-                    )
-                elif porcentaje_ocupacion < 25.0:
-                    alertas.append(
-                        self._alerta(
-                            "warning",
-                            "espacios",
-                            (
-                                f"El programa ocupa solo el {porcentaje_ocupacion:.1f}% del área "
-                                "construible; revise si faltan espacios."
-                            ),
-                        )
-                    )
-
-            listo_para_generar = (
-                not requisitos_pendientes
-                and not espacios_bajo_minimo
-                and not sobreocupado
-            )
-
-            return {
-                "ok": True,
-                "proyecto": proyecto,
-                "terreno": terreno,
-                "espacios": espacios,
-                "preferencias": preferencias,
-                "totales": {
-                    "total_espacios": total_espacios,
-                    "area_solicitada": area_solicitada,
-                    "area_construible_planta": area_construible_planta,
-                    "area_construible_total": area_construible_total,
-                    "porcentaje_ocupacion": porcentaje_ocupacion,
-                },
-                "alertas": alertas,
-                "listo_para_generar": listo_para_generar,
-                "enlaces_edicion": {
-                    "terreno": "terreno",
-                    "espacios": "espacios",
-                    "preferencias": "preferencias",
-                },
-            }
+        return {"ok": True, "resumen": resumen}

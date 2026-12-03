@@ -1,41 +1,70 @@
-"""Persistence for owner notifications; reads are scoped to the recipient."""
+"""DAO para la tabla notificaciones."""
 
-ESQUEMA_SQL = """
-CREATE TABLE IF NOT EXISTS notificaciones (
-    notificacion_id TEXT PRIMARY KEY,
-    usuario_id TEXT NOT NULL REFERENCES usuarios(usuario_id) ON DELETE CASCADE,
-    proyecto_id TEXT NOT NULL REFERENCES proyectos(proyecto_id) ON DELETE CASCADE,
-    mensaje TEXT NOT NULL,
-    fecha_creacion TEXT NOT NULL,
-    leida INTEGER NOT NULL DEFAULT 0 CHECK(leida IN (0, 1))
-);
-CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario ON notificaciones(usuario_id);
-"""
+from __future__ import annotations
+
+from typing import Any
+
+from .conexion import ConexionBD
 
 
 class NotificacionDAO:
-    def __init__(self, conexion_bd):
+    """Ejecuta operaciones SQL sobre la tabla notificaciones."""
+
+    def __init__(self, conexion_bd: ConexionBD) -> None:
         self._bd = conexion_bd
 
-    def crear(self, notificacion_id, usuario_id, proyecto_id, mensaje, fecha_creacion) -> dict:
-        datos = dict(notificacion_id=notificacion_id, usuario_id=usuario_id, proyecto_id=proyecto_id,
-                     mensaje=mensaje, fecha_creacion=fecha_creacion)
-        with self._bd.bloqueo:
-            self._bd.obtener_conexion().execute(
-                "INSERT INTO notificaciones (notificacion_id, usuario_id, proyecto_id, mensaje, fecha_creacion) VALUES (?, ?, ?, ?, ?)",
-                tuple(datos.values()))
-        return {**datos, "leida": False}
+    def crear(
+        self,
+        notificacion_id: str,
+        usuario_id: str,
+        proyecto_id: str,
+        mensaje: str,
+        fecha_creacion: str,
+    ) -> dict[str, Any]:
+        conn = self._bd.obtener_conexion()
+        conn.execute(
+            """
+            INSERT INTO notificaciones (id, usuario_id, proyecto_id, mensaje, leida, fecha_creacion)
+            VALUES (?, ?, ?, ?, 0, ?)
+            """,
+            (notificacion_id, usuario_id, proyecto_id, mensaje, fecha_creacion),
+        )
+        row = conn.execute(
+            """
+            SELECT id, usuario_id, proyecto_id, mensaje, leida, fecha_creacion
+            FROM notificaciones
+            WHERE id = ?
+            """,
+            (notificacion_id,),
+        ).fetchone()
+        item = dict(row)
+        item["leida"] = bool(item["leida"])
+        return item
 
-    def listar_por_usuario(self, usuario_id) -> list[dict]:
-        with self._bd.bloqueo:
-            rows = self._bd.obtener_conexion().execute(
-                "SELECT * FROM notificaciones WHERE usuario_id = ? ORDER BY fecha_creacion DESC, notificacion_id DESC",
-                (usuario_id,)).fetchall()
-        return [{**dict(row), "leida": bool(row["leida"])} for row in rows]
+    def listar_por_usuario(self, usuario_id: str) -> list[dict[str, Any]]:
+        conn = self._bd.obtener_conexion()
+        rows = conn.execute(
+            """
+            SELECT n.id, n.usuario_id, n.proyecto_id, p.nombre AS proyecto_nombre,
+                   n.mensaje, n.leida, n.fecha_creacion
+            FROM notificaciones n
+            JOIN proyectos p ON p.id = n.proyecto_id
+            WHERE n.usuario_id = ?
+            ORDER BY n.fecha_creacion DESC
+            """,
+            (usuario_id,),
+        ).fetchall()
+        result = []
+        for r in rows:
+            item = dict(r)
+            item["leida"] = bool(item["leida"])
+            result.append(item)
+        return result
 
-    def marcar_leida(self, notificacion_id, usuario_id) -> bool:
-        with self._bd.bloqueo:
-            cursor = self._bd.obtener_conexion().execute(
-                "UPDATE notificaciones SET leida = 1 WHERE notificacion_id = ? AND usuario_id = ?",
-                (notificacion_id, usuario_id))
-        return cursor.rowcount > 0
+    def marcar_leida(self, notificacion_id: str, usuario_id: str) -> bool:
+        conn = self._bd.obtener_conexion()
+        cur = conn.execute(
+            "UPDATE notificaciones SET leida = 1 WHERE id = ? AND usuario_id = ?",
+            (notificacion_id, usuario_id),
+        )
+        return cur.rowcount > 0

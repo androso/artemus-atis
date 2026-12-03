@@ -1,63 +1,83 @@
-"""Request orchestration for the 2D layout generator (US-05) and its editing (US-06)."""
+"""Vista del generador 2D, versionado, exportación y revisión (capa_presentacion, «view»)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from src.controllers.revision_controller import RevisionController
-from src.controllers.propuesta_controller import PropuestaController
 from src.controllers.exportacion_controller import ExportacionController
+from src.controllers.propuesta_controller import PropuestaController
+from src.controllers.revision_controller import RevisionController
 
 
 class FrmGeneradorLayout:
-    """Maps HTTP requests and the signed-in user to proposal operations."""
+    """Envía proyecto_id a PropuestaController y presenta canvas 2D, versiones, exportación y auditoría."""
 
-    def __init__(self, propuesta_controller: PropuestaController, exportacion_controller: ExportacionController, revision_controller: RevisionController | None = None) -> None:
+    def __init__(
+        self,
+        propuesta_controller: PropuestaController,
+        exportacion_controller: ExportacionController,
+        revision_controller: RevisionController,
+    ) -> None:
         self._propuesta_controller = propuesta_controller
         self._exportacion_controller = exportacion_controller
         self._revision_controller = revision_controller
 
-    def exportar_archivo(
-        self, proyecto_id: str, formato: str, version_id: str | None = None, *, usuario: dict[str, Any]
-    ) -> dict[str, Any]:
-        return self._exportacion_controller.exportar(proyecto_id, formato, version_id, usuario=usuario)
+    def generar_layout(self, proyecto_id: str) -> dict[str, Any]:
+        """Punto de entrada exacto de Práctica 06: envía únicamente proyecto_id."""
+        return self._propuesta_controller.generar_propuesta(proyecto_id)
 
-    def listar_versiones(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._propuesta_controller.listar_versiones(proyecto_id, usuario)
-
-    def generar_layout(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._propuesta_controller.generar_propuesta(proyecto_id, usuario)
-
-    def regenerar_layout(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._propuesta_controller.regenerar_propuesta(proyecto_id, usuario)
+    def regenerar_layout(self, proyecto_id: str) -> dict[str, Any]:
+        return self._propuesta_controller.regenerar_propuesta(proyecto_id)
 
     def editar_layout(
-        self, usuario: dict[str, Any], proyecto_id: str, version_id: str, payload: dict[str, Any]
+        self, proyecto_id: str, version_id: str, espacios_editados: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        return self._propuesta_controller.editar_layout(proyecto_id, version_id, payload.get("espacios"), usuario)
+        return self._propuesta_controller.editar_layout(proyecto_id, version_id, espacios_editados)
 
-    def restaurar_version(self, usuario: dict[str, Any], proyecto_id: str, version_id: str) -> dict[str, Any]:
-        return self._propuesta_controller.restaurar_version(proyecto_id, version_id, usuario)
+    def restaurar_version(self, proyecto_id: str, version_id: str) -> dict[str, Any]:
+        return self._propuesta_controller.restaurar_version(proyecto_id, version_id)
 
     def aceptar_version(
-        self, usuario: dict[str, Any], proyecto_id: str, version_id: str, confirmado: bool = False
+        self, proyecto_id: str, version_id: str, confirmado: bool
     ) -> dict[str, Any]:
-        return self._propuesta_controller.aceptar_propuesta(proyecto_id, version_id, usuario, confirmado)
+        return self._propuesta_controller.aceptar_propuesta(
+            proyecto_id, version_id, confirmado=confirmado
+        )
+
+    def listar_versiones(self, proyecto_id: str) -> dict[str, Any]:
+        return self._propuesta_controller.listar_versiones(proyecto_id)
 
     def comparar_versiones(
-        self, usuario: dict[str, Any], proyecto_id: str, version_id_1: str, version_id_2: str
+        self, proyecto_id: str, version_a_id: str, version_b_id: str
     ) -> dict[str, Any]:
-        return self._propuesta_controller.comparar_versiones(proyecto_id, version_id_1, version_id_2, usuario)
+        return self._propuesta_controller.comparar_versiones(
+            proyecto_id, version_a_id, version_b_id
+        )
 
-    def obtener_ficha_auditoria(self, usuario, proyecto_id):
+    def exportar_archivo(
+        self, proyecto_id: str, formato: str, version_id: str | None = None
+    ) -> dict[str, Any]:
+        return self._exportacion_controller.exportar(proyecto_id, formato, version_id=version_id)
+
+    def listar_exportaciones(self, proyecto_id: str) -> dict[str, Any]:
+        return self._exportacion_controller.listar_exportaciones(proyecto_id)
+
+    def obtener_ficha_auditoria(self, proyecto_id: str, usuario: dict[str, Any]) -> dict[str, Any]:
         return self._revision_controller.obtener_ficha_auditoria(proyecto_id, usuario)
 
-    def registrar_revision(self, usuario, proyecto_id, payload):
+    def registrar_revision(
+        self, proyecto_id: str, arquitecto: dict[str, Any], datos: dict[str, Any]
+    ) -> dict[str, Any]:
         return self._revision_controller.registrar_revision(
-            proyecto_id, usuario, payload.get("decision"), payload.get("comentarios_tecnicos", ""), payload.get("version_id"))
+            proyecto_id=proyecto_id,
+            arquitecto=arquitecto,
+            decision=datos.get("decision"),
+            comentarios_tecnicos=datos.get("comentarios_tecnicos", ""),
+            version_id=datos.get("version_id"),
+        )
 
-    def listar_notificaciones(self, usuario):
-        return self._revision_controller.listar_notificaciones(usuario["usuario_id"])
+    def listar_notificaciones(self, usuario_id: str) -> dict[str, Any]:
+        return self._revision_controller.listar_notificaciones(usuario_id)
 
-    def marcar_notificacion_leida(self, usuario, notificacion_id):
-        return self._revision_controller.marcar_notificacion_leida(notificacion_id, usuario["usuario_id"])
+    def marcar_notificacion_leida(self, notificacion_id: str, usuario_id: str) -> dict[str, Any]:
+        return self._revision_controller.marcar_notificacion_leida(notificacion_id, usuario_id)

@@ -1,37 +1,14 @@
-"""SQL operations for residential projects."""
+"""DAO para la tabla proyectos."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from .conexion import ConexionBD
 
 
-ESQUEMA_SQL = """
-CREATE TABLE IF NOT EXISTS proyectos (
-    proyecto_id TEXT PRIMARY KEY,
-    usuario_id TEXT NOT NULL,
-    nombre TEXT NOT NULL,
-    descripcion TEXT NOT NULL DEFAULT '',
-    estado TEXT NOT NULL DEFAULT 'BORRADOR',
-    fecha_creacion TEXT NOT NULL,
-    FOREIGN KEY (usuario_id) REFERENCES usuarios(usuario_id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_proyectos_usuario_id
-    ON proyectos(usuario_id);
-"""
-
-_SELECT_PROYECTO = """
-    SELECT p.proyecto_id, p.usuario_id, p.nombre, p.descripcion, p.estado,
-           p.fecha_creacion, u.nombre_completo AS propietario_nombre
-    FROM proyectos AS p
-    JOIN usuarios AS u ON u.usuario_id = p.usuario_id
-"""
-
-
 class ProyectoDAO:
-    """Reads and writes the ``proyectos`` table."""
+    """Ejecuta operaciones SQL sobre la tabla proyectos."""
 
     def __init__(self, conexion_bd: ConexionBD) -> None:
         self._bd = conexion_bd
@@ -45,56 +22,79 @@ class ProyectoDAO:
         estado: str,
         fecha_creacion: str,
     ) -> dict[str, Any]:
-        with self._bd.bloqueo:
-            conn = self._bd.obtener_conexion()
-            conn.execute(
-                """
-                INSERT INTO proyectos
-                    (proyecto_id, usuario_id, nombre, descripcion, estado, fecha_creacion)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (proyecto_id, usuario_id, nombre, descripcion, estado, fecha_creacion),
-            )
-            row = conn.execute(
-                _SELECT_PROYECTO + " WHERE p.proyecto_id = ?",
-                (proyecto_id,),
-            ).fetchone()
-        return dict(row)
+        conn = self._bd.obtener_conexion()
+        conn.execute(
+            """
+            INSERT INTO proyectos (id, usuario_id, nombre, descripcion, estado, fecha_creacion)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (proyecto_id, usuario_id, nombre, descripcion, estado, fecha_creacion),
+        )
+        return self.obtener_por_id(proyecto_id)  # type: ignore[return-value]
 
-    def obtener_por_id(self, proyecto_id: str) -> dict[str, Any] | None:
-        with self._bd.bloqueo:
-            row = self._bd.obtener_conexion().execute(
-                _SELECT_PROYECTO + " WHERE p.proyecto_id = ?",
-                (proyecto_id,),
-            ).fetchone()
+    def obtener_por_id(self, proyecto_id: str) -> Optional[dict[str, Any]]:
+        conn = self._bd.obtener_conexion()
+        row = conn.execute(
+            """
+            SELECT p.id, p.usuario_id, p.nombre, p.descripcion, p.estado,
+                   p.fecha_creacion, p.resumen_actual_json,
+                   u.nombre_completo AS propietario_nombre,
+                   u.correo AS propietario_correo
+            FROM proyectos p
+            JOIN usuarios u ON u.id = p.usuario_id
+            WHERE p.id = ?
+            """,
+            (proyecto_id,),
+        ).fetchone()
         return dict(row) if row else None
 
     def listar_por_usuario(self, usuario_id: str) -> list[dict[str, Any]]:
-        with self._bd.bloqueo:
-            rows = self._bd.obtener_conexion().execute(
-                _SELECT_PROYECTO + " WHERE p.usuario_id = ? ORDER BY p.fecha_creacion DESC, p.nombre",
-                (usuario_id,),
-            ).fetchall()
-        return [dict(row) for row in rows]
+        conn = self._bd.obtener_conexion()
+        rows = conn.execute(
+            """
+            SELECT id, usuario_id, nombre, descripcion, estado, fecha_creacion
+            FROM proyectos
+            WHERE usuario_id = ?
+            ORDER BY fecha_creacion DESC
+            """,
+            (usuario_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
-    def listar_todos(self) -> list[dict[str, Any]]:
-        with self._bd.bloqueo:
-            rows = self._bd.obtener_conexion().execute(
-                _SELECT_PROYECTO + " ORDER BY p.fecha_creacion DESC, p.nombre",
-            ).fetchall()
-        return [dict(row) for row in rows]
+    def listar_para_arquitecto(self) -> list[dict[str, Any]]:
+        conn = self._bd.obtener_conexion()
+        rows = conn.execute(
+            """
+            SELECT p.id, p.usuario_id, p.nombre, p.descripcion, p.estado, p.fecha_creacion,
+                   u.nombre_completo AS propietario_nombre,
+                   u.correo AS propietario_correo,
+                   pr.id AS propuesta_id,
+                   pr.estado AS propuesta_estado
+            FROM proyectos p
+            JOIN usuarios u ON u.id = p.usuario_id
+            LEFT JOIN propuestas pr ON pr.proyecto_id = p.id
+            WHERE p.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'REQUIERE_AJUSTES')
+               OR pr.estado IN ('ACEPTADA_PENDIENTE_REVISION', 'APROBADO', 'REQUIERE_AJUSTES')
+            ORDER BY p.fecha_creacion DESC
+            """,
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def actualizar_estado(self, proyecto_id: str, estado: str) -> None:
-        with self._bd.bloqueo:
-            self._bd.obtener_conexion().execute(
-                "UPDATE proyectos SET estado = ? WHERE proyecto_id = ?",
-                (estado, proyecto_id),
-            )
+        conn = self._bd.obtener_conexion()
+        conn.execute(
+            "UPDATE proyectos SET estado = ? WHERE id = ?",
+            (estado, proyecto_id),
+        )
+
+    def guardar_resumen(self, proyecto_id: str, resumen_json: str) -> None:
+        conn = self._bd.obtener_conexion()
+        conn.execute(
+            "UPDATE proyectos SET resumen_actual_json = ? WHERE id = ?",
+            (resumen_json, proyecto_id),
+        )
 
     def eliminar(self, proyecto_id: str) -> bool:
-        with self._bd.bloqueo:
-            cursor = self._bd.obtener_conexion().execute(
-                "DELETE FROM proyectos WHERE proyecto_id = ?",
-                (proyecto_id,),
-            )
-        return cursor.rowcount > 0
+        conn = self._bd.obtener_conexion()
+        cur = conn.execute("DELETE FROM proyectos WHERE id = ?", (proyecto_id,))
+        return cur.rowcount > 0

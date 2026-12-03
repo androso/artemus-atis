@@ -1,85 +1,83 @@
-"""SQL operations for a project's housing preferences (US-04)."""
+"""DAO para la tabla preferencias_vivienda."""
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, Optional
 
 from .conexion import ConexionBD
 
 
-ESQUEMA_SQL = """
-CREATE TABLE IF NOT EXISTS preferencias_vivienda (
-    preferencia_id TEXT PRIMARY KEY,
-    proyecto_id TEXT NOT NULL UNIQUE,
-    estilo TEXT NOT NULL,
-    numero_plantas INTEGER NOT NULL CHECK (numero_plantas BETWEEN 1 AND 3),
-    estacionamientos INTEGER NOT NULL CHECK (estacionamientos BETWEEN 0 AND 10),
-    ampliacion INTEGER NOT NULL CHECK (ampliacion IN (0, 1)),
-    FOREIGN KEY (proyecto_id) REFERENCES proyectos(proyecto_id) ON DELETE CASCADE
-);
-"""
-
-_SELECT_PREFERENCIAS = """
-    SELECT preferencia_id, proyecto_id, estilo, numero_plantas,
-           estacionamientos, ampliacion
-    FROM preferencias_vivienda
-"""
-
-
 class PreferenciasDAO:
-    """Reads and writes the preference record for each project."""
+    """Ejecuta operaciones SQL sobre la tabla preferencias_vivienda."""
 
     def __init__(self, conexion_bd: ConexionBD) -> None:
         self._bd = conexion_bd
 
-    @staticmethod
-    def _normalizar(row: Any) -> dict[str, Any]:
-        preferencias = dict(row)
-        preferencias["ampliacion"] = bool(preferencias["ampliacion"])
-        return preferencias
-
-    def obtener_por_proyecto(self, proyecto_id: str) -> dict[str, Any] | None:
-        with self._bd.bloqueo:
-            row = self._bd.obtener_conexion().execute(
-                _SELECT_PREFERENCIAS + " WHERE proyecto_id = ?",
-                (proyecto_id,),
-            ).fetchone()
-        return self._normalizar(row) if row else None
+    def obtener_por_proyecto(self, proyecto_id: str) -> Optional[dict[str, Any]]:
+        conn = self._bd.obtener_conexion()
+        row = conn.execute(
+            """
+            SELECT id, proyecto_id, estilo, numero_plantas, estacionamientos,
+                   ampliacion, distribucion_niveles_json
+            FROM preferencias_vivienda
+            WHERE proyecto_id = ?
+            """,
+            (proyecto_id,),
+        ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["ampliacion"] = bool(item["ampliacion"])
+        item["distribucion_niveles"] = json.loads(item.pop("distribucion_niveles_json") or "{}")
+        return item
 
     def guardar(
         self,
-        preferencia_id: str,
+        pref_id: str,
         proyecto_id: str,
         estilo: str,
         numero_plantas: int,
         estacionamientos: int,
         ampliacion: bool,
+        distribucion_niveles: dict[str, int],
     ) -> dict[str, Any]:
-        with self._bd.bloqueo:
-            conn = self._bd.obtener_conexion()
+        conn = self._bd.obtener_conexion()
+        distrib_json = json.dumps(distribucion_niveles, ensure_ascii=False)
+        existente = self.obtener_por_proyecto(proyecto_id)
+        if existente:
+            conn.execute(
+                """
+                UPDATE preferencias_vivienda
+                SET estilo = ?, numero_plantas = ?, estacionamientos = ?,
+                    ampliacion = ?, distribucion_niveles_json = ?
+                WHERE proyecto_id = ?
+                """,
+                (
+                    estilo,
+                    numero_plantas,
+                    estacionamientos,
+                    1 if ampliacion else 0,
+                    distrib_json,
+                    proyecto_id,
+                ),
+            )
+        else:
             conn.execute(
                 """
                 INSERT INTO preferencias_vivienda
-                    (preferencia_id, proyecto_id, estilo, numero_plantas,
-                     estacionamientos, ampliacion)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(proyecto_id) DO UPDATE SET
-                    estilo = excluded.estilo,
-                    numero_plantas = excluded.numero_plantas,
-                    estacionamientos = excluded.estacionamientos,
-                    ampliacion = excluded.ampliacion
+                    (id, proyecto_id, estilo, numero_plantas, estacionamientos,
+                     ampliacion, distribucion_niveles_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    preferencia_id,
+                    pref_id,
                     proyecto_id,
                     estilo,
                     numero_plantas,
                     estacionamientos,
-                    int(ampliacion),
+                    1 if ampliacion else 0,
+                    distrib_json,
                 ),
             )
-            row = conn.execute(
-                _SELECT_PREFERENCIAS + " WHERE proyecto_id = ?",
-                (proyecto_id,),
-            ).fetchone()
-        return self._normalizar(row)
+        return self.obtener_por_proyecto(proyecto_id)  # type: ignore[return-value]

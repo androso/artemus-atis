@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileCode2, FileImage, FileText, Minus, Plus, X } from 'lucide-react';
-import { requestBackendPdf } from '../utils/exportClient';
+import { requestBackendPdf } from '../api/client';
 import type { ExportOptions, Plan } from '../types/plan';
 import {
   downloadBlob,
@@ -30,7 +30,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, plan, onClose })
   });
   const [previewZoom, setPreviewZoom] = useState(100);
   const [downloading, setDownloading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setOptions((prev) => ({ ...prev, floorId: plan.activeFloorId }));
@@ -55,7 +54,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, plan, onClose })
 
   const handleDownload = async () => {
     setDownloading(true);
-    setError(null);
     try {
       if (options.format === 'png') {
         await exportPlanAsPng(plan, options);
@@ -63,11 +61,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, plan, onClose })
         exportPlanAsJson(plan);
       } else {
         const pdfBlob = await requestBackendPdf(plan, options);
-        const safeName = (plan.name || 'plano').trim().replace(/\s+/g, '_');
-        downloadBlob(pdfBlob, `${safeName}.pdf`);
+        if (pdfBlob) {
+          const safeName = (plan.name || 'plano').trim().replace(/\s+/g, '_');
+          downloadBlob(pdfBlob, `${safeName}.pdf`);
+        } else {
+          // Graceful print-dialog fallback if backend offline
+          window.print();
+        }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo exportar el plano.");
     } finally {
       setDownloading(false);
     }
@@ -97,7 +98,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, plan, onClose })
         </button>
       </div>
 
-      {error && <p role="alert">{error}</p>}
       <div className="export-layout">
         {/* Left: Live Sheet Preview */}
         <div className="export-preview-pane">

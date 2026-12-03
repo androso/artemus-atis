@@ -1,41 +1,19 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { FilePlus2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { FileText, Layers, X } from 'lucide-react';
 import type { PlanType, UnitSystem } from '../types/plan';
+import { UNIT_LABELS } from '../utils/units';
 
 interface NewPlanModalProps {
   open: boolean;
   onClose: () => void;
-  onCreate: (input: { name: string; planType: PlanType; units: UnitSystem }) => Promise<void>;
+  onCreate: (input: { name: string; planType: PlanType; units: UnitSystem }) => void;
 }
 
-const UNIT_OPTIONS: readonly { value: UnitSystem; label: string }[] = [
-  { value: 'm', label: 'Metros (m)' },
-  { value: 'cm', label: 'Centímetros (cm)' },
-  { value: 'mm', label: 'Milímetros (mm)' },
-  { value: 'ft-in', label: 'Pies y pulgadas (ft-in)' },
-  { value: 'ft', label: 'Pies (ft)' },
-  { value: 'in', label: 'Pulgadas (in)' },
-];
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'No se pudo crear el plano.';
-}
-
-export default function NewPlanModal({ open, onClose, onCreate }: NewPlanModalProps) {
+export const NewPlanModal: React.FC<NewPlanModalProps> = ({ open, onClose, onCreate }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState('');
   const [planType, setPlanType] = useState<PlanType>('single');
-  const [units, setUnits] = useState<UnitSystem>('m');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [isCreating, setIsCreating] = useState(false);
-
-  function updatePlanType(value: string) {
-    setPlanType(value === 'project' ? 'project' : 'single');
-  }
-
-  function updateUnits(value: string) {
-    setUnits(UNIT_OPTIONS.find((unit) => unit.value === value)?.value ?? 'm');
-  }
+  const [units, setUnits] = useState<UnitSystem>('ft-in');
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -43,95 +21,116 @@ export default function NewPlanModal({ open, onClose, onCreate }: NewPlanModalPr
     if (open) {
       setName('');
       setPlanType('single');
-      setUnits('m');
-      setFormError(null);
+      setUnits('ft-in');
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
   }, [open]);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const cleanName = name.trim();
-    if (!cleanName) {
-      setFormError('Escribe un nombre para el plano.');
-      return;
-    }
-
-    setFormError(null);
-    setIsCreating(true);
-    try {
-      await onCreate({ name: cleanName, planType, units });
-      onClose();
-    } catch (error: unknown) {
-      setFormError(errorMessage(error));
-    } finally {
-      setIsCreating(false);
-    }
-  }
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onCreate({
+      name: name.trim() || 'Mi nuevo plano',
+      planType,
+      units,
+    });
+  };
 
   return (
     <dialog
       ref={dialogRef}
-      className="planos-dialog"
+      className="sp-dialog new-plan-dialog"
       aria-labelledby="new-plan-title"
       onClose={onClose}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) onClose();
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
       }}
     >
-      <header className="planos-dialog-header">
-        <div>
-          <p className="eyebrow">SpacePlanner 2D</p>
-          <h2 id="new-plan-title">Nuevo plano</h2>
-        </div>
-        <button className="button button-quiet" type="button" aria-label="Cerrar" onClick={onClose}>
-          <X size={16} aria-hidden="true" />
+      <div className="dialog-header">
+        <h1 id="new-plan-title" className="dialog-title">
+          Nuevo plano
+        </h1>
+        <button
+          type="button"
+          className="icon-btn-sm"
+          onClick={onClose}
+          aria-label="Cerrar"
+        >
+          <X size={16} />
         </button>
-      </header>
+      </div>
 
-      <form className="planos-dialog-body" onSubmit={(event) => void handleSubmit(event)} noValidate>
-        <label className="field" htmlFor="plan-name">
-          <span>Nombre del plano</span>
+      <form className="dialog-body" onSubmit={handleSubmit}>
+        <div className="form-field">
+          <label htmlFor="new-plan-name" className="form-label">
+            Nombre
+          </label>
           <input
-            id="plan-name"
+            id="new-plan-name"
+            type="text"
+            className="form-input"
             autoFocus
-            maxLength={120}
             value={name}
-            placeholder="Ej.: Apartamento familiar"
-            aria-invalid={formError !== null && name.trim() === ''}
-            onChange={(event) => {
-              setName(event.currentTarget.value);
-              setFormError(null);
-            }}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Mi casa"
           />
-        </label>
-
-        <div className="planos-dialog-fields">
-          <label className="field" htmlFor="plan-type">
-            <span>Tipo de plano</span>
-            <select id="plan-type" value={planType} onChange={(event) => updatePlanType(event.currentTarget.value)}>
-              <option value="single">Archivo suelto · una planta</option>
-              <option value="project">Proyecto · varias plantas</option>
-            </select>
-          </label>
-          <label className="field" htmlFor="plan-units">
-            <span>Unidades</span>
-            <select id="plan-units" value={units} onChange={(event) => updateUnits(event.currentTarget.value)}>
-              {UNIT_OPTIONS.map((unit) => <option value={unit.value} key={unit.value}>{unit.label}</option>)}
-            </select>
-          </label>
         </div>
 
-        {formError && <p className="auth-error" role="alert">{formError}</p>}
-        <footer className="planos-dialog-actions">
-          <button className="button button-quiet" type="button" disabled={isCreating} onClick={onClose}>Cancelar</button>
-          <button className="button button-primary" type="submit" disabled={isCreating}>
-            <FilePlus2 size={15} aria-hidden="true" /> {isCreating ? 'Creando…' : 'Crear y abrir'}
+        <div className="form-field">
+          <span className="form-label">Tipo</span>
+          <div className="plan-type-grid">
+            <button
+              type="button"
+              className={`plan-type-card ${planType === 'project' ? 'active' : ''}`}
+              onClick={() => setPlanType('project')}
+            >
+              <Layers size={18} />
+              <strong>Proyecto</strong>
+              <span>Varias plantas</span>
+            </button>
+            <button
+              type="button"
+              className={`plan-type-card ${planType === 'single' ? 'active' : ''}`}
+              onClick={() => setPlanType('single')}
+            >
+              <FileText size={18} />
+              <strong>Archivo suelto</strong>
+              <span>Un solo nivel</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="new-plan-units" className="form-label">
+            Unidades
+          </label>
+          <select
+            id="new-plan-units"
+            className="form-select"
+            value={units}
+            onChange={(e) => setUnits(e.target.value as UnitSystem)}
+          >
+            {(Object.keys(UNIT_LABELS) as UnitSystem[]).map((u) => (
+              <option key={u} value={u}>
+                {UNIT_LABELS[u].full}
+              </option>
+            ))}
+          </select>
+          <p className="form-hint">
+            Se guarda con el plano. Puedes cambiar las unidades más adelante en el editor.
+          </p>
+        </div>
+
+        <div className="dialog-footer">
+          <button type="button" className="btn-ghost-sm" onClick={onClose}>
+            Cancelar
           </button>
-        </footer>
+          <button type="submit" className="btn-blue-primary">
+            Crear y abrir
+          </button>
+        </div>
       </form>
     </dialog>
   );
-}
+};

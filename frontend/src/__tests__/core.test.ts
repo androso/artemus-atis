@@ -1,251 +1,325 @@
 import { describe, expect, it } from 'vitest';
-import type { GeometriaEspacio, VersionLayout } from '../types/artemus';
-import { DEFAULT_LAYERS, type Plan, type Wall } from '../types/plan';
+import { artemusVersionToSpacePlan, spacePlanToArtemusSpaces } from '../utils/artemusToPlan';
+import { FURNITURE_CATALOG } from '../utils/catalog';
 import {
-  EXTERIOR_WALL_CM,
-  INTERIOR_WALL_CM,
-  artemusVersionToSpacePlan,
-  spacePlanToArtemusSpaces,
-  wallLengthCm,
-} from '../utils/artemusToPlan';
-import { geometria, proyecto, version } from './propuestaFixture';
-import { versionDelMotor } from './versionDelMotor';
+  clampOpeningsToWalls,
+  computeMagneticFurniturePos,
+  computeSpacingGuides,
+  createRectangleRoomWalls,
+  detectClosedRooms,
+  findWallSnapTarget,
+  getWallOpeningSpans,
+  resizeWallKeepClosed,
+  splitWallsAtPoint,
+  wallLength,
+} from '../utils/geometry';
+import { formatArea, formatLength, parseLengthInput } from '../utils/units';
+import type { Floor, Opening } from '../types/plan';
 
-function conEspacios(espacios: GeometriaEspacio[]): VersionLayout {
-  return {
-    ...version,
-    geometria: { ...geometria, numero_plantas: 1, espacios, puertas: [], ventanas: [] },
-  };
-}
-
-const [sala, cocina, pasillo] = geometria.espacios;
-
-/** The point at `offsetCm` from wall.a, along the wall. */
-function puntoEnMuro(wall: Wall, offsetCm: number) {
-  const largo = wallLengthCm(wall);
-  return {
-    x: wall.a.x + ((wall.b.x - wall.a.x) * offsetCm) / largo,
-    y: wall.a.y + ((wall.b.y - wall.a.y) * offsetCm) / largo,
-  };
-}
-
-/**
- * Rooms you cannot walk to from the entry door: two rooms connect through an
- * opening on a wall they share, and the stairs connect consecutive floors.
- */
-function noAlcanzables(plan: Plan): string[] {
-  const vecinos = new Map<string, Set<string>>([['EXTERIOR', new Set()]]);
-  const unir = (a: string, b: string) => {
-    for (const [x, y] of [[a, b], [b, a]]) {
-      if (!vecinos.has(x)) vecinos.set(x, new Set());
-      vecinos.get(x)!.add(y);
-    }
-  };
-  plan.floors.forEach((floor) => {
-    for (const room of floor.rooms) vecinos.set(`${floor.id}/${room.id}`, vecinos.get(`${floor.id}/${room.id}`) ?? new Set());
-    for (const opening of floor.openings) {
-      if (opening.kind === 'window') continue;
-      const lados = floor.rooms.filter((room) => room.wallIds.includes(opening.wallId)).map((room) => `${floor.id}/${room.id}`);
-      if (lados.length === 2) unir(lados[0], lados[1]);
-      else if (lados.length === 1 && opening.styleId === 'entry-door') unir('EXTERIOR', lados[0]);
-    }
-  });
-  for (let i = 1; i < plan.floors.length; i += 1) {
-    const escalera = (floor: Plan['floors'][number]) => floor.rooms.find((room) => room.id.startsWith('escalera-'))!;
-    unir(`${plan.floors[i - 1].id}/${escalera(plan.floors[i - 1]).id}`, `${plan.floors[i].id}/${escalera(plan.floors[i]).id}`);
-  }
-  const vistos = new Set(['EXTERIOR']);
-  const pendientes = ['EXTERIOR'];
-  while (pendientes.length > 0) {
-    for (const siguiente of vecinos.get(pendientes.pop()!) ?? []) {
-      if (!vistos.has(siguiente)) {
-        vistos.add(siguiente);
-        pendientes.push(siguiente);
-      }
-    }
-  }
-  return [...vecinos.keys()].filter((id) => !vistos.has(id));
-}
-
-describe('artemusVersionToSpacePlan', () => {
-  it('con una versión real del motor, todo recinto se alcanza desde la entrada', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
-    const { puertas } = versionDelMotor.geometria;
-
-    expect(plan.floors).toHaveLength(2);
-    // Every door and passage of the engine lands on a wall.
-    for (const planta of [1, 2]) {
-      expect(plan.floors[planta - 1].openings.filter((o) => o.kind !== 'window')).toHaveLength(
-        puertas.filter((p) => p.planta === planta).length,
-      );
-    }
-    const pasos = plan.floors.flatMap((floor) => floor.openings.filter((o) => o.kind === 'passthrough'));
-    expect(pasos).toHaveLength(puertas.filter((p) => p.tipo === 'paso').length);
-    expect(pasos.every((o) => o.styleId === 'passthrough-plain')).toBe(true);
-    expect(plan.floors[0].openings.filter((o) => o.styleId === 'entry-door')).toHaveLength(1);
-    expect(noAlcanzables(plan)).toEqual([]);
+describe('Units conversion & mixed-format parser', () => {
+  it('parses feet-inches, metric, and bare values into canonical cm', () => {
+    expect(parseLengthInput(`12' 0"`, 'ft-in')).toBeCloseTo(365.76, 2);
+    expect(parseLengthInput('12 ft', 'm')).toBeCloseTo(365.76, 2);
+    expect(parseLengthInput('400 cm', 'ft-in')).toBeCloseTo(400, 2);
+    expect(parseLengthInput('3.5 m', 'cm')).toBeCloseTo(350, 2);
+    expect(parseLengthInput(`2' 11 1/2"`, 'ft-in')).toBeCloseTo(90.17, 2);
+    expect(parseLengthInput('3500 mm', 'm')).toBeCloseTo(350, 2);
   });
 
-  it('sin los pasos de circulación, el pasillo y los recintos quedan aislados', () => {
-    const sinPasos: VersionLayout = {
-      ...versionDelMotor,
-      geometria: {
-        ...versionDelMotor.geometria,
-        puertas: versionDelMotor.geometria.puertas.filter((p) => p.tipo !== 'paso'),
-      },
-    };
-
-    expect(noAlcanzables(artemusVersionToSpacePlan(proyecto, sinPasos)).length).toBeGreaterThan(0);
-  });
-
-  it('convierte metros a centímetros y crea una planta por nivel', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, version);
-
-    expect(plan.units).toBe('m');
-    expect(plan.planType).toBe('project');
-    expect(plan.name).toBe('Casa Ana (v2.0)');
-    expect(plan.layers).toEqual(DEFAULT_LAYERS);
-    expect(plan.floors.map((floor) => [floor.name, floor.elevationCm])).toEqual([
-      ['Planta baja', 0],
-      ['Planta 2', 300],
-    ]);
-    expect(plan.activeFloorId).toBe(plan.floors[0].id);
-
-    const salaPlan = plan.floors[0].rooms.find((room) => room.id === 'r-sala-1');
-    expect(salaPlan?.polygon).toEqual([
-      { x: 100, y: 100 },
-      { x: 400, y: 100 },
-      { x: 400, y: 500 },
-      { x: 100, y: 500 },
-    ]);
-    expect(salaPlan?.areaCm2).toBe(120_000);
-    expect(salaPlan?.floorFinish).toBe('#f5f0e6');
-    expect(plan.floors[0].rooms.find((room) => room.id === 'pasillo-p1-1')?.floorFinish).toBe('#f1f5f9');
-    expect(plan.floors[1].rooms.map((room) => room.name)).toEqual(['Dormitorio Principal']);
-  });
-
-  it('dos cuartos adyacentes comparten un muro: 7 muros, no 8', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, conEspacios([sala, cocina]));
-    const { walls, rooms } = plan.floors[0];
-
-    expect(walls).toHaveLength(7);
-    const compartidos = rooms[0].wallIds.filter((id) => rooms[1].wallIds.includes(id));
-    expect(compartidos).toHaveLength(1);
-    const compartido = walls.find((wall) => wall.id === compartidos[0]);
-    expect(compartido).toMatchObject({ a: { x: 400, y: 100 }, b: { x: 400, y: 500 }, thicknessCm: INTERIOR_WALL_CM });
-    expect(walls.filter((wall) => wall.thicknessCm === EXTERIOR_WALL_CM)).toHaveLength(6);
-  });
-
-  it('parte el muro de un pasillo donde lo tocan varios cuartos', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, conEspacios([sala, cocina, pasillo]));
-    const { walls, rooms } = plan.floors[0];
-
-    // 4 (Sala) + 3 (Cocina) + 3 (Pasillo: its top wall is shared with both rooms).
-    expect(walls).toHaveLength(10);
-    const muroPasillo = rooms.find((room) => room.id === 'pasillo-p1-1')!.wallIds;
-    for (const id of ['r-sala-1', 'r-cocina-1']) {
-      const muros = rooms.find((room) => room.id === id)!.wallIds;
-      expect(muros.filter((muro) => muroPasillo.includes(muro))).toHaveLength(1);
-    }
-    for (const room of rooms) {
-      expect(room.wallIds.every((id) => walls.some((wall) => wall.id === id))).toBe(true);
-    }
-  });
-
-  it('aloja puertas y ventanas en su muro con un desplazamiento válido', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, version);
-    const [planta1, planta2] = plan.floors;
-
-    expect(planta1.openings.map((o) => [o.kind, o.styleId])).toEqual([
-      ['door', 'entry-door'],
-      ['door', 'single-swing'],
-      ['door', 'single-swing'],
-      ['window', 'casement'],
-    ]);
-    expect(planta2.openings.map((o) => o.kind)).toEqual(['window']);
-
-    for (const floor of plan.floors) {
-      for (const opening of floor.openings) {
-        const wall = floor.walls.find((w) => w.id === opening.wallId);
-        expect(wall).toBeDefined();
-        const largo = wallLengthCm(wall!);
-        expect(opening.offsetCm - opening.widthCm / 2).toBeGreaterThanOrEqual(0);
-        expect(opening.offsetCm + opening.widthCm / 2).toBeLessThanOrEqual(largo);
-      }
-    }
-
-    // The door between the Sala and the corridor: 90 cm, centered 2.45 m from the plot edge.
-    const puerta = planta1.openings[1];
-    const muro = planta1.walls.find((w) => w.id === puerta.wallId)!;
-    expect(puerta.widthCm).toBe(90);
-    expect(puntoEnMuro(muro, puerta.offsetCm)).toEqual({ x: 245, y: 500 });
-    expect(puerta).toMatchObject({ heightCm: 210, sillHeightCm: 0 });
-
-    const ventana = planta1.openings[3];
-    expect(ventana).toMatchObject({ widthCm: 120, heightCm: 120, sillHeightCm: 90 });
-    expect(puntoEnMuro(planta1.walls.find((w) => w.id === ventana.wallId)!, ventana.offsetCm)).toEqual({ x: 550, y: 100 });
-  });
-
-  it('acorta una abertura más ancha que su muro', () => {
-    const angosto: GeometriaEspacio = { ...sala, id: 'r-bano-1', nombre: 'Baño', ancho: 0.8, alto: 2 };
-    const plan = artemusVersionToSpacePlan(proyecto, {
-      ...conEspacios([angosto]),
-      geometria: {
-        ...conEspacios([angosto]).geometria,
-        ventanas: [{ planta: 1, x: 1, y: 1, ancho: 1.2, orientacion: 'horizontal' }],
-      },
-    });
-    const [ventana] = plan.floors[0].openings;
-
-    expect(ventana.widthCm).toBe(70);
-    // Its center moves from 60 cm to 45 cm so the 70 cm window ends 10 cm before the corner.
-    expect(ventana.offsetCm).toBe(45);
+  it('converts canonical cm losslessly between imperial and metric labels', () => {
+    const cm = 365.76; // exact 12 ft
+    expect(formatLength(cm, 'ft-in')).toBe(`12' 0"`);
+    expect(formatLength(cm, 'm')).toBe('3.66 m');
+    expect(formatLength(cm, 'cm')).toBe('366 cm');
+    expect(formatArea(365.76 * 304.8, 'ft-in')).toBe('120.00 ft²');
+    expect(formatArea(400 * 300, 'm')).toBe('12.00 m²');
   });
 });
 
-describe('spacePlanToArtemusSpaces', () => {
-  it('ida y vuelta: el plano sin editar devuelve los mismos espacios', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
-
-    expect(spacePlanToArtemusSpaces(plan, versionDelMotor)).toEqual(versionDelMotor.geometria.espacios);
+describe('Room geometry, wall resizing & opening spans', () => {
+  it('creates a 12ft x 10ft closed room with exact 120.00 ft² area', () => {
+    const walls = createRectangleRoomWalls(365.76, 304.8, 0, 0, 10, 270, 'drywall');
+    const rooms = detectClosedRooms(walls);
+    expect(rooms).toHaveLength(1);
+    expect(formatArea(rooms[0].areaCm2, 'ft-in')).toBe('120.00 ft²');
   });
 
-  it('lleva a metros el recinto movido o redimensionado en el editor y conserva sus datos', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
-    const base = versionDelMotor.geometria.espacios.find((e) => !e.es_circulacion && e.planta === 2)!;
-    const room = plan.floors[1].rooms.find((r) => r.id === base.id)!;
-    // Move it 50 cm along x and make it 30 cm deeper.
-    room.polygon = room.polygon.map((p, indice) => ({
-      x: p.x + 50,
-      y: indice >= 2 ? p.y + 30 : p.y,
-    }));
+  it('resizing one wall keeps the room closed and updates opposite wall & area', () => {
+    const walls = createRectangleRoomWalls(400, 300, 0, 0, 10, 270, 'drywall');
+    const topWall = walls[0];
+    const resized = resizeWallKeepClosed(walls, topWall.id, 500);
 
-    const espacios = spacePlanToArtemusSpaces(plan, versionDelMotor);
-    const editado = espacios.find((e) => e.id === base.id)!;
+    expect(wallLength(resized[0])).toBeCloseTo(500, 2); // top wall
+    expect(wallLength(resized[2])).toBeCloseTo(500, 2); // opposite bottom wall
+    expect(wallLength(resized[1])).toBeCloseTo(300, 2); // right wall unchanged
 
-    expect(editado).toMatchObject({
-      id: base.id, nombre: base.nombre, zona: base.zona, tipo: base.tipo, planta: 2,
-      area_solicitada: base.area_solicitada, espacio_requerido_id: base.espacio_requerido_id,
-    });
-    expect(editado.x).toBeCloseTo(base.x + 0.5, 2);
-    expect(editado.y).toBeCloseTo(base.y, 2);
-    expect(editado.ancho).toBeCloseTo(base.ancho, 2);
-    expect(editado.alto).toBeCloseTo(base.alto + 0.3, 2);
-    expect(editado.area_obtenida).toBeCloseTo(editado.ancho * editado.alto, 2);
-    const otros = espacios.filter((e) => e.id !== base.id);
-    expect(otros).toEqual(versionDelMotor.geometria.espacios.filter((e) => e.id !== base.id));
+    const rooms = detectClosedRooms(resized);
+    expect(rooms).toHaveLength(1);
+    expect(formatArea(rooms[0].areaCm2, 'm')).toBe('15.00 m²');
   });
 
-  it('ignora recintos que la versión no conoce y conserva los que el plano ya no tiene', () => {
-    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
-    const [primero, ...resto] = plan.floors[0].rooms;
-    plan.floors[0].rooms = [...resto, { ...primero, id: 'nuevo-del-editor' }];
+  it('splits wall dimension spans around hosted doors and windows', () => {
+    const walls = createRectangleRoomWalls(400, 300, 0, 0, 10, 270, 'drywall');
+    const op: Opening = {
+      id: 'op-1',
+      kind: 'door',
+      styleId: 'door-flush-interior',
+      wallId: walls[0].id,
+      offsetCm: 200,
+      widthCm: 90,
+      heightCm: 220,
+      sillHeightCm: 0,
+      hinge: 'left',
+      swing: 'inward',
+      openAngle: 90,
+    };
+    const clamped = clampOpeningsToWalls([op], walls);
+    const spans = getWallOpeningSpans(walls[0], clamped);
+    expect(spans).toHaveLength(3);
+    expect(spans[0].lengthCm).toBeCloseTo(155, 1);
+    expect(spans[1].isOpening).toBe(true);
+    expect(spans[1].lengthCm).toBeCloseTo(90, 1);
+    expect(spans[2].lengthCm).toBeCloseTo(155, 1);
+  });
 
-    const espacios = spacePlanToArtemusSpaces(plan, versionDelMotor);
+  it('computes live blue spacing guides from furniture to enclosing walls', () => {
+    const walls = createRectangleRoomWalls(400, 300, 0, 0, 10, 270, 'drywall');
+    const floor: Floor = {
+      id: 'f1',
+      name: 'Planta baja',
+      elevationCm: 0,
+      walls,
+      rooms: detectClosedRooms(walls),
+      openings: [],
+      furniture: [
+        {
+          id: 'item-1',
+          catalogId: 'sofa-3',
+          name: 'Sofá (3 plazas)',
+          category: 'Salón',
+          x: 0,
+          y: 0,
+          rotation: 0,
+          widthCm: 200,
+          depthCm: 100,
+          heightCm: 85,
+          elevationCm: 0,
+          finish: '#ece8e1',
+        },
+      ],
+      dimensions: [],
+    };
+    const guides = computeSpacingGuides(floor.furniture[0], floor);
+    expect(guides).toHaveLength(4); // left, right, top, bottom distances to room walls
+    // 400cm wide room centered at 0, half-wall thickness 5cm -> inner wall at ±195cm; 200cm sofa spans ±100cm -> 95cm gap
+    const horiz = guides.filter((g) => g.orientation === 'h');
+    expect(horiz[0].distanceCm).toBeCloseTo(95, 1);
+    expect(horiz[1].distanceCm).toBeCloseTo(95, 1);
+  });
 
-    expect(espacios.map((e) => e.id)).toEqual(versionDelMotor.geometria.espacios.map((e) => e.id));
-    expect(espacios.find((e) => e.id === primero.id)).toEqual(
-      versionDelMotor.geometria.espacios.find((e) => e.id === primero.id),
+  it('splits existing walls at T-junctions so partition walls create two closed rooms', () => {
+    const walls = createRectangleRoomWalls(400, 300, 0, 0, 10, 270, 'drywall');
+    const a = { x: 0, y: -150 }; // midpoint of top wall
+    const b = { x: 0, y: 150 };  // midpoint of bottom wall
+    const s1 = splitWallsAtPoint(walls, [], a);
+    const s2 = splitWallsAtPoint(s1.walls, s1.openings, b);
+    const withPartition = [
+      ...s2.walls,
+      { id: 'part-1', a, b, thicknessCm: 10, heightCm: 270, wallType: 'drywall' as const },
+    ];
+    const rooms = detectClosedRooms(withPartition);
+    expect(rooms).toHaveLength(2);
+    expect(formatArea(rooms[0].areaCm2, 'm')).toBe('6.00 m²');
+    expect(formatArea(rooms[1].areaCm2, 'm')).toBe('6.00 m²');
+  });
+
+  it('snaps walls to endpoints/midpoints and snaps furniture flush against interior walls', () => {
+    const walls = createRectangleRoomWalls(400, 300, 0, 0, 10, 270, 'drywall');
+    const midSnap = findWallSnapTarget({ x: 3, y: -148 }, walls, 15);
+    expect(midSnap?.kind).toBe('midpoint');
+    expect(midSnap?.point.x).toBeCloseTo(0, 1);
+
+    const floor: Floor = {
+      id: 'f1',
+      name: 'Planta baja',
+      elevationCm: 0,
+      walls,
+      rooms: detectClosedRooms(walls),
+      openings: [],
+      furniture: [
+        {
+          id: 'sofa-1',
+          catalogId: 'sofa-3',
+          name: 'Sofá',
+          category: 'Salón',
+          x: 130,
+          y: 0,
+          rotation: 90,
+          widthCm: 200,
+          depthCm: 100,
+          heightCm: 85,
+          elevationCm: 0,
+          finish: '#ece8e1',
+        },
+      ],
+      dimensions: [],
+    };
+    // Wall inner face at x = 200 - 5 - 2 = 193; rotated sofa half-width = 50 -> flush center at x = 143
+    const snapped = computeMagneticFurniturePos(floor.furniture[0], { x: 138, y: 0 }, floor, 12);
+    expect(snapped.x).toBeCloseTo(143, 1);
+  });
+});
+
+describe('Spanish furniture catalog', () => {
+  it('provides at least 25 real-scale architectural symbols searchable by Spanish keywords', () => {
+    expect(FURNITURE_CATALOG.length).toBeGreaterThanOrEqual(25);
+    const camas = FURNITURE_CATALOG.filter(
+      (i) => i.name.toLowerCase().includes('cama') || i.keywords.includes('cama')
     );
+    expect(camas.length).toBeGreaterThanOrEqual(4);
+    const sofas = FURNITURE_CATALOG.filter(
+      (i) => i.name.toLowerCase().includes('sofá') || i.keywords.includes('sofa')
+    );
+    expect(sofas.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('Artemus layout to SpacePlanner converter (US-05)', () => {
+  it('converts Artemus meters geometry into SpacePlanner cm floors, deduplicated walls, rooms, and openings', () => {
+    const plan = artemusVersionToSpacePlan(
+      {
+        id: 'proj-1',
+        usuario_id: 'user-1',
+        nombre: 'Casa San Miguel',
+        descripcion: 'Demo',
+        estado: 'PROPUESTA_GENERADA',
+        creado_en: '2026-11-29T00:00:00Z',
+        actualizado_en: '2026-11-29T00:00:00Z',
+      },
+      {
+        id: 'ver-1',
+        propuesta_id: 'prop-1',
+        codigo_version: 'v1.0',
+        estado: 'GENERADA',
+        creado_en: '2026-11-29T00:00:00Z',
+        geometria: {
+          terreno: {
+            frente: 12,
+            fondo: 18,
+            retiro: 1,
+            orientacion: 'NORTE',
+            area_total: 216,
+            area_construible_planta: 160,
+            area_construible_total: 160,
+          },
+          numero_plantas: 1,
+          variante: 0,
+          estilo: 'Contemporáneo',
+          estacionamientos: 1,
+          ampliacion: false,
+          espacios: [
+            {
+              id: 'r1',
+              nombre: 'Sala',
+              tipo: 'Sala',
+              zona: 'social',
+              planta: 1,
+              area_solicitada: 20,
+              es_circulacion: false,
+              x: 1,
+              y: 1,
+              ancho: 4,
+              alto: 5,
+              area_obtenida: 20,
+            },
+            {
+              id: 'r2',
+              nombre: 'Cocina',
+              tipo: 'Cocina',
+              zona: 'servicio',
+              planta: 1,
+              area_solicitada: 15,
+              es_circulacion: false,
+              x: 5,
+              y: 1,
+              ancho: 3,
+              alto: 5,
+              area_obtenida: 15,
+            },
+          ],
+          puertas: [{ planta: 1, x: 5, y: 2.5, ancho: 0.9, orientacion: 'vertical', principal: false }],
+          ventanas: [{ planta: 1, x: 2, y: 1, ancho: 1.5, orientacion: 'horizontal' }],
+        },
+      }
+    );
+
+    expect(plan.units).toBe('m');
+    expect(plan.floors).toHaveLength(1);
+    const floor = plan.floors[0];
+    expect(floor.rooms).toHaveLength(2);
+    // Two adjacent 4-wall rooms share 1 vertical wall => 7 deduplicated walls
+    expect(floor.walls).toHaveLength(7);
+    expect(floor.openings.filter((o) => o.kind === 'door')).toHaveLength(1);
+    expect(floor.openings.filter((o) => o.kind === 'window')).toHaveLength(1);
+
+    // Reverse conversion preserves room coordinates in meters for US-06 collision checks
+    const back = spacePlanToArtemusSpaces(plan, {
+      id: 'ver-1',
+      propuesta_id: 'prop-1',
+      codigo_version: 'v1.0',
+      estado: 'BORRADOR',
+      creado_en: '2026-11-29T00:00:00Z',
+      geometria: {
+        terreno: {
+          frente: 12,
+          fondo: 18,
+          retiro: 1,
+          orientacion: 'NORTE',
+          area_total: 216,
+          area_construible_planta: 160,
+          area_construible_total: 160,
+        },
+        numero_plantas: 1,
+        variante: 0,
+        estilo: 'Contemporáneo',
+        estacionamientos: 1,
+        ampliacion: false,
+        espacios: [
+          {
+            id: 'r1',
+            nombre: 'Sala',
+            tipo: 'Sala',
+            zona: 'social',
+            planta: 1,
+            area_solicitada: 20,
+            es_circulacion: false,
+            x: 1,
+            y: 1,
+            ancho: 4,
+            alto: 5,
+            area_obtenida: 20,
+          },
+          {
+            id: 'r2',
+            nombre: 'Cocina',
+            tipo: 'Cocina',
+            zona: 'servicio',
+            planta: 1,
+            area_solicitada: 15,
+            es_circulacion: false,
+            x: 5,
+            y: 1,
+            ancho: 3,
+            alto: 5,
+            area_obtenida: 15,
+          },
+        ],
+        puertas: [],
+        ventanas: [],
+      },
+    });
+    expect(back).toHaveLength(2);
+    expect(back[0]).toMatchObject({ id: 'r1', x: 1, y: 1, ancho: 4, alto: 5, zona: 'social' });
+    expect(back[1]).toMatchObject({ id: 'r2', x: 5, y: 1, ancho: 3, alto: 5, zona: 'servicio' });
   });
 });

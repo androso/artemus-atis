@@ -1,4 +1,4 @@
-"""Authentication request orchestration for the presentation layer."""
+"""Vista de autenticación y registro de usuarios (capa_presentacion, «view», US-01)."""
 
 from __future__ import annotations
 
@@ -8,29 +8,28 @@ from src.controllers.auth_controller import AuthController
 
 
 class FrmLogin:
-    """Maps request payloads to auth-controller operations."""
+    """Captura correo, contraseña y rol; delega toda la validación a AuthController."""
 
     def __init__(self, auth_controller: AuthController) -> None:
-        self._auth_controller = auth_controller
+        self._controller = auth_controller
 
-    def registrar_usuario(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._auth_controller.registrar(
-            nombre_completo=payload.get("nombre_completo"),
-            correo=payload.get("correo"),
-            contrasena=payload.get("contrasena"),
-            rol=payload.get("rol", "PROPIETARIO"),
+    def registrar_usuario(self, datos: dict[str, Any]) -> dict[str, Any]:
+        return self._controller.registrar(
+            nombre_completo=datos.get("nombre_completo", ""),
+            correo=datos.get("correo", ""),
+            contrasena=datos.get("contrasena", ""),
+            rol=datos.get("rol", ""),
         )
 
-    def iniciar_sesion(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._auth_controller.iniciar_sesion(
-            correo=payload.get("correo"),
-            contrasena=payload.get("contrasena"),
+    def iniciar_sesion(self, datos: dict[str, Any]) -> dict[str, Any]:
+        return self._controller.iniciar_sesion(
+            correo=datos.get("correo", ""),
+            contrasena=datos.get("contrasena", ""),
         )
 
-    def cerrar_sesion(self, token: str | None) -> dict[str, Any]:
-        return self._auth_controller.cerrar_sesion(token)
+    def cerrar_sesion(self, token: str) -> dict[str, Any]:
+        return self._controller.cerrar_sesion(token)
 
-    def obtener_sesion_actual(self, token: str | None) -> dict[str, Any]:
-        usuario = self._auth_controller.validar_token(token or "")
-        destino = "/propietario" if usuario["rol"] == "PROPIETARIO" else "/arquitecto"
-        return {"ok": True, "usuario": usuario, "redireccion": destino}
+    def obtener_sesion_actual(self, token: str) -> dict[str, Any]:
+        usuario = self._controller.obtener_usuario_sesion(token)
+        return {"ok": True, "usuario": usuario}

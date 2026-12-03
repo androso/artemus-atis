@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Artemus App — Diseño Conceptual de Vivienda 2D</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Barra superior -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <div>
+        <div class="brand-title">Artemus App</div>
+        <div class="brand-sub">Sistema de Distribución de Vivienda 2D · UNIVO ATIS</div>
+      </div>
+    </div>
+    <div id="topbar-user" class="topbar-user hidden">
+      <button id="btn-notif" class="btn btn-ghost btn-notif hidden" type="button" title="Notificaciones">
+        <span>Avisos</span>
+        <span id="notif-badge" class="badge badge-danger hidden">0</span>
+      </button>
+      <div class="user-pill">
+        <span id="user-name" class="user-name"></span>
+        <span id="user-role" class="badge"></span>
+      </div>
+      <button id="btn-logout" class="btn btn-outline-light" type="button">Cerrar sesión</button>
+    </div>
+  </header>
+
+  <!-- Panel desplegable de notificaciones -->
+  <aside id="notif-panel" class="notif-panel hidden" aria-label="Notificaciones">
+    <div class="notif-header">
+      <strong>Notificaciones de revisión</strong>
+      <button id="btn-close-notif" class="btn-icon" type="button" aria-label="Cerrar">&times;</button>
+    </div>
+    <div id="notif-list" class="notif-list"></div>
+  </aside>
+
+  <!-- Pantalla de autenticación (US-01) -->
+  <main id="view-auth" class="auth-shell">
+    <section class="auth-hero">
+      <span class="eyebrow">Arquitectura Conceptual 2D</span>
+      <h1>Del terreno al plano conceptual en minutos</h1>
+      <p>
+        Capture dimensiones de terreno, programa arquitectónico y preferencias de vivienda para
+        generar distribuciones 2D sin solapes, editar interactivamente, exportar a PDF/DXF y
+        recibir auditoría de arquitectos colegiados.
+      </p>
+      <div class="hero-metrics">
+        <div><strong>10 HU</strong><span>Flujo completo</span></div>
+        <div><strong>3 Capas</strong><span>Vista · Lógica · Datos</span></div>
+        <div><strong>PDF + DXF</strong><span>Escala 1:1 CAD</span></div>
+      </div>
+      <div class="demo-box">
+        <div class="demo-title">Acceso rápido con cuentas demo</div>
+        <div class="demo-actions">
+          <button id="btn-demo-owner" class="btn btn-secondary" type="button">Entrar como Propietario</button>
+          <button id="btn-demo-arch" class="btn btn-secondary" type="button">Entrar como Arquitecto</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="auth-card">
+      <div class="tabs" role="tablist">
+        <button id="tab-login" class="tab active" type="button" role="tab" aria-selected="true">Iniciar sesión</button>
+        <button id="tab-register" class="tab" type="button" role="tab" aria-selected="false">Crear cuenta</button>
+      </div>
+
+      <!-- Form Login -->
+      <form id="form-login" class="stack" novalidate>
+        <div class="field">
+          <label for="login-correo">Correo electrónico</label>
+          <input id="login-correo" name="correo" type="email" autocomplete="email" placeholder="nombre@ejemplo.com" required />
+        </div>
+        <div class="field">
+          <label for="login-pass">Contraseña</label>
+          <input id="login-pass" name="contrasena" type="password" autocomplete="current-password" placeholder="••••••••" required />
+        </div>
+        <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+        <button class="btn btn-primary btn-block" type="submit">Ingresar a Artemus</button>
+      </form>
+
+      <!-- Form Registro -->
+      <form id="form-register" class="stack hidden" novalidate>
+        <div class="field">
+          <label for="reg-nombre">Nombre completo</label>
+          <input id="reg-nombre" name="nombre_completo" type="text" placeholder="Ej. Steisy Benítez" required />
+        </div>
+        <div class="field">
+          <label for="reg-correo">Correo electrónico</label>
+          <input id="reg-correo" name="correo" type="email" placeholder="nombre@ejemplo.com" required />
+        </div>
+        <div class="field">
+          <label for="reg-pass">Contraseña</label>
+          <input id="reg-pass" name="contrasena" type="password" placeholder="Mín. 8 caracteres, 1 mayúscula, 1 número, 1 símbolo" required />
+          <small class="hint">Ejemplo seguro: Artemus2026!</small>
+        </div>
+        <div class="field">
+          <label for="reg-rol">Rol en el sistema</label>
+          <select id="reg-rol" name="rol" required>
+            <option value="PROPIETARIO">Propietario (diseñar y gestionar vivienda)</option>
+            <option value="ARQUITECTO">Arquitecto (auditar y dictaminar propuestas)</option>
+          </select>
+        </div>
+        <div id="reg-error" class="alert alert-error hidden" role="alert"></div>
+        <button class="btn btn-primary btn-block" type="submit">Registrar cuenta</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Panel del Propietario (US-02 a US-08, US-10) -->
+  <main id="view-owner" class="workspace hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <h2>Mis Proyectos</h2>
+        <button id="btn-new-project" class="btn btn-primary btn-sm" type="button">+ Nuevo</button>
+      </div>
+      <div id="owner-project-list" class="project-list"></div>
+    </aside>
+
+    <section class="main-panel">
+      <div id="owner-empty" class="empty-state">
+        <h3>Seleccione o cree un proyecto residencial</h3>
+        <p>Comience creando un nuevo proyecto para registrar terreno, espacios, preferencias y generar su plano 2D.</p>
+        <button id="btn-empty-new-project" class="btn btn-primary" type="button">Crear primer proyecto</button>
+      </div>
+
+      <div id="owner-project-shell" class="hidden">
+        <div class="project-header">
+          <div>
+            <div class="project-title-row">
+              <h2 id="proj-title">Proyecto</h2>
+              <span id="proj-status-badge" class="badge"></span>
+            </div>
+            <p id="proj-desc" class="muted"></p>
+          </div>
+          <div class="project-header-actions">
+            <button id="btn-delete-project" class="btn btn-ghost btn-sm text-danger" type="button">Eliminar</button>
+          </div>
+        </div>
+
+        <!-- Paso a paso -->
+        <nav class="stepper" aria-label="Etapas del proyecto">
+          <button class="step-btn active" data-section="terreno" type="button"><span>1</span> Terreno</button>
+          <button class="step-btn" data-section="espacios" type="button"><span>2</span> Espacios</button>
+          <button class="step-btn" data-section="preferencias" type="button"><span>3</span> Preferencias</button>
+          <button class="step-btn" data-section="resumen" type="button"><span>4</span> Resumen</button>
+          <button class="step-btn" data-section="layout" type="button"><span>5</span> Plano 2D &amp; Exportar</button>
+        </nav>
+
+        <!-- Sección 1: Terreno (US-02) -->
+        <section id="sec-terreno" class="card section-panel">
+          <div class="card-head">
+            <div>
+              <h3>US-02 · Terreno del Proyecto</h3>
+              <p class="muted">Ingrese las dimensiones físicas reales y la orientación cardinal del frente.</p>
+            </div>
+          </div>
+          <form id="form-terreno" class="grid-form" novalidate>
+            <div class="field">
+              <label for="terr-frente">Frente (metros)</label>
+              <input id="terr-frente" type="number" step="0.1" min="0.1" required placeholder="Ej. 12.0" />
+            </div>
+            <div class="field">
+              <label for="terr-fondo">Fondo (metros)</label>
+              <input id="terr-fondo" type="number" step="0.1" min="0.1" required placeholder="Ej. 18.0" />
+            </div>
+            <div class="field">
+              <label for="terr-area">Área total declarada (m²)</label>
+              <input id="terr-area" type="number" step="0.1" min="0.1" required placeholder="Ej. 216.0" />
+              <small id="terr-area-hint" class="hint">Frente × Fondo: —</small>
+            </div>
+            <div class="field">
+              <label for="terr-retiro">Retiro perimetral (metros)</label>
+              <input id="terr-retiro" type="number" step="0.1" min="0" value="1.0" required />
+            </div>
+            <div class="field field-full">
+              <label>Orientación cardinal del frente *</label>
+              <div class="compass-group" role="radiogroup" aria-label="Orientación cardinal">
+                <label class="compass-pill"><input type="radio" name="orientacion" value="NORTE" required /> Norte (N)</label>
+                <label class="compass-pill"><input type="radio" name="orientacion" value="SUR" /> Sur (S)</label>
+                <label class="compass-pill"><input type="radio" name="orientacion" value="ESTE" /> Este (E)</label>
+                <label class="compass-pill"><input type="radio" name="orientacion" value="OESTE" /> Oeste (O)</label>
+              </div>
+            </div>
+            <div id="terreno-warnings" class="alert alert-warning field-full hidden"></div>
+            <div id="terreno-error" class="alert alert-error field-full hidden"></div>
+            <div class="field-full form-actions">
+              <div id="terreno-buildable-stat" class="stat-inline"></div>
+              <button class="btn btn-primary" type="submit">Guardar terreno</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Sección 2: Espacios (US-03) -->
+        <section id="sec-espacios" class="card section-panel hidden">
+          <div class="card-head">
+            <div>
+              <h3>US-03 · Programa de Espacios y Habitaciones</h3>
+              <p class="muted">Seleccione recintos del catálogo zonificado o cree espacios personalizados respetando mínimos habitables.</p>
+            </div>
+          </div>
+
+          <!-- Barra de ocupación -->
+          <div id="ocupacion-card" class="occupancy-bar-wrap">
+            <div class="occupancy-labels">
+              <span id="ocupacion-texto">Área solicitada: 0 m²</span>
+              <span id="ocupacion-limite">Área construible: —</span>
+            </div>
+            <div class="progress-track"><div id="ocupacion-fill" class="progress-fill"></div></div>
+            <div id="espacios-warning" class="alert alert-warning hidden"></div>
+          </div>
+
+          <!-- Catálogo rápido -->
+          <div class="catalog-strip">
+            <div class="catalog-title">Agregar rápido del catálogo:</div>
+            <div id="catalog-chips" class="chips"></div>
+          </div>
+
+          <!-- Formulario de espacio -->
+          <form id="form-espacio" class="grid-form compact-form" novalidate>
+            <input id="esp-id" type="hidden" />
+            <div class="field">
+              <label for="esp-tipo">Nombre / Tipo de espacio</label>
+              <input id="esp-tipo" type="text" required placeholder="Ej. Dormitorio Principal o Oficina" />
+            </div>
+            <div class="field">
+              <label for="esp-zona">Zona</label>
+              <select id="esp-zona" required>
+                <option value="social">Social</option>
+                <option value="privada">Privada</option>
+                <option value="servicio">Servicio</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="esp-cantidad">Cantidad</label>
+              <input id="esp-cantidad" type="number" min="1" max="20" value="1" required />
+            </div>
+            <div class="field">
+              <label for="esp-area">Área deseada (m²)</label>
+              <input id="esp-area" type="number" step="0.5" min="2" required placeholder="Ej. 14" />
+            </div>
+            <div class="field">
+              <label for="esp-planta">Planta preferida</label>
+              <select id="esp-planta">
+                <option value="1">Planta 1</option>
+                <option value="2">Planta 2</option>
+                <option value="3">Planta 3</option>
+              </select>
+            </div>
+            <div class="field field-actions">
+              <button id="btn-esp-submit" class="btn btn-primary" type="submit">Agregar espacio</button>
+              <button id="btn-esp-cancel" class="btn btn-secondary hidden" type="button">Cancelar</button>
+            </div>
+            <div id="espacio-error" class="alert alert-error field-full hidden"></div>
+          </form>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Espacio</th>
+                  <th>Zona</th>
+                  <th>Cant.</th>
+                  <th>Área unit.</th>
+                  <th>Subtotal</th>
+                  <th>Planta</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="espacios-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Sección 3: Preferencias (US-04) -->
+        <section id="sec-preferencias" class="card section-panel hidden">
+          <div class="card-head">
+            <div>
+              <h3>US-04 · Preferencias de Vivienda</h3>
+              <p class="muted">Defina el estilo arquitectónico, cantidad de plantas, plazas de estacionamiento y previsión de ampliación.</p>
+            </div>
+          </div>
+          <form id="form-preferencias" class="grid-form" novalidate>
+            <div class="field">
+              <label for="pref-estilo">Estilo arquitectónico *</label>
+              <select id="pref-estilo" required>
+                <option value="Moderno">Moderno</option>
+                <option value="Contemporáneo">Contemporáneo</option>
+                <option value="Minimalista">Minimalista</option>
+                <option value="Tradicional">Tradicional</option>
+                <option value="Tropical">Tropical</option>
+                <option value="Industrial">Industrial</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pref-plantas">Número de plantas (1 a 3) *</label>
+              <select id="pref-plantas" required>
+                <option value="1">1 Planta</option>
+                <option value="2">2 Plantas</option>
+                <option value="3">3 Plantas</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pref-estac">Plazas de estacionamiento *</label>
+              <input id="pref-estac" type="number" min="0" max="10" value="1" required />
+            </div>
+            <div class="field checkbox-field">
+              <label>
+                <input id="pref-ampliacion" type="checkbox" />
+                <span>Dejar previsión estructural para futuras ampliaciones</span>
+              </label>
+            </div>
+
+            <!-- Distribución por niveles (condicional cuando plantas >= 2) -->
+            <div id="pref-niveles-wrap" class="field field-full hidden">
+              <label>Distribución preferida por niveles</label>
+              <p class="muted small">Asigne la planta preferida para cada espacio definido en el proyecto.</p>
+              <div id="pref-niveles-list" class="niveles-grid"></div>
+            </div>
+
+            <div id="pref-error" class="alert alert-error field-full hidden"></div>
+            <div class="field-full form-actions">
+              <span></span>
+              <button class="btn btn-primary" type="submit">Guardar preferencias</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Sección 4: Resumen de Requisitos (US-10) -->
+        <section id="sec-resumen" class="card section-panel hidden">
+          <div class="card-head">
+            <div>
+              <h3>US-10 · Resumen Consolidado de Requisitos</h3>
+              <p class="muted">Auditoría previa de coherencia entre terreno, programa de espacios y preferencias.</p>
+            </div>
+            <button id="btn-go-layout-from-summary" class="btn btn-primary" type="button">Ir al Generador 2D &rarr;</button>
+          </div>
+          <div id="resumen-alertas" class="stack-sm"></div>
+          <div id="resumen-grid" class="summary-grid"></div>
+        </section>
+
+        <!-- Sección 5: Generador y Editor 2D (US-05, US-06, US-07, US-08) -->
+        <section id="sec-layout" class="section-panel hidden">
+          <div class="layout-toolbar card">
+            <div class="toolbar-left">
+              <button id="btn-generar" class="btn btn-primary" type="button">Generar propuesta 2D</button>
+              <button id="btn-regenerar" class="btn btn-secondary hidden" type="button">Regenerar alternativa</button>
+              <button id="btn-guardar-edicion" class="btn btn-accent hidden" type="button">Guardar edición como nueva versión</button>
+              <button id="btn-descartar-edicion" class="btn btn-ghost hidden" type="button">Descartar cambios</button>
+            </div>
+            <div class="toolbar-right">
+              <button id="btn-comparar" class="btn btn-secondary hidden" type="button">Comparar versiones</button>
+              <button id="btn-aceptar" class="btn btn-success hidden" type="button">Aceptar propuesta</button>
+              <button id="btn-export-pdf" class="btn btn-outline hidden" type="button">Exportar PDF</button>
+              <button id="btn-export-dxf" class="btn btn-outline hidden" type="button">Exportar DXF</button>
+            </div>
+          </div>
+
+          <div id="layout-error" class="alert alert-error hidden"></div>
+          <div id="layout-conflict-banner" class="alert alert-error hidden"></div>
+          <div id="layout-review-banner" class="alert alert-info hidden"></div>
+
+          <div class="layout-studio">
+            <div class="card canvas-card">
+              <div class="canvas-topbar">
+                <div id="canvas-version-label" class="version-heading">Sin propuesta generada aún</div>
+                <div class="canvas-controls">
+                  <div id="floor-switcher" class="floor-switcher"></div>
+                  <div class="cad-tools">
+                    <button id="btn-undo" class="btn btn-outline btn-sm" type="button" disabled title="Deshacer (Ctrl+Z)">↶</button>
+                    <button id="btn-redo" class="btn btn-outline btn-sm" type="button" disabled title="Rehacer (Ctrl+Y)">↷</button>
+                    <button id="btn-zoom-out" class="btn btn-outline btn-sm" type="button" title="Alejar">−</button>
+                    <button id="btn-zoom-reset" class="btn btn-outline btn-sm" type="button" title="Restablecer zoom">100%</button>
+                    <button id="btn-zoom-in" class="btn btn-outline btn-sm" type="button" title="Acercar">+</button>
+                    <label class="toggle-chip"><input id="chk-furniture" type="checkbox" checked /> Mobiliario</label>
+                  </div>
+                </div>
+              </div>
+              <div class="canvas-help muted small">
+                Arrastre las habitaciones, use las flechas del teclado (0.25 m) o la esquina inferior derecha para redimensionar. Ajuste magnético automático a muros y linderos.
+              </div>
+              <div id="room-inspector" class="room-inspector hidden">
+                <strong id="insp-name">Recinto</strong>
+                <label>X (m) <input id="insp-x" type="number" step="0.25" /></label>
+                <label>Y (m) <input id="insp-y" type="number" step="0.25" /></label>
+                <label>Ancho (m) <input id="insp-w" type="number" step="0.25" min="0.5" /></label>
+                <label>Alto (m) <input id="insp-h" type="number" step="0.25" min="0.5" /></label>
+                <span id="insp-area" class="badge badge-primary"></span>
+              </div>
+              <div class="canvas-frame">
+                <canvas id="owner-canvas" width="840" height="580"></canvas>
+              </div>
+              <div class="legend-row">
+                <span><i class="swatch swatch-social"></i> Social</span>
+                <span><i class="swatch swatch-privada"></i> Privada</span>
+                <span><i class="swatch swatch-servicio"></i> Servicio</span>
+                <span><i class="swatch swatch-circ"></i> Circulación</span>
+                <span><i class="swatch swatch-door"></i> Puertas</span>
+                <span><i class="swatch swatch-win"></i> Ventanas</span>
+              </div>
+            </div>
+
+            <div class="studio-sidebar">
+              <!-- Historial de versiones (US-06) -->
+              <div class="card">
+                <h4>Historial inmutable de versiones</h4>
+                <div id="version-history" class="version-list">
+                  <p class="muted small">Genere la primera versión (v1) para comenzar a iterar.</p>
+                </div>
+              </div>
+
+              <!-- Balance dimensional (US-05) -->
+              <div class="card">
+                <h4>Balance dimensional (m²)</h4>
+                <div id="balance-summary" class="balance-kpis"></div>
+                <div class="table-wrap compact-table">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Recinto</th><th>Solic.</th><th>Obten.</th><th>Dif.</th></tr>
+                    </thead>
+                    <tbody id="balance-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- Consola de Auditoría del Arquitecto (US-09) -->
+  <main id="view-architect" class="workspace hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <h2>Bandeja de Revisión</h2>
+        <button id="btn-arch-refresh" class="btn btn-secondary btn-sm" type="button">Actualizar</button>
+      </div>
+      <div id="arch-project-list" class="project-list"></div>
+    </aside>
+
+    <section class="main-panel">
+      <div id="arch-empty" class="empty-state">
+        <h3>Consola de Auditoría Técnica</h3>
+        <p>Seleccione una propuesta aceptada desde la bandeja izquierda para revisar su ficha técnica, plano 2D y emitir un dictamen formal.</p>
+      </div>
+
+      <div id="arch-audit-shell" class="hidden stack">
+        <div class="card">
+          <div class="project-header">
+            <div>
+              <div class="project-title-row">
+                <h2 id="arch-proj-title">Proyecto</h2>
+                <span id="arch-proj-status" class="badge"></span>
+              </div>
+              <p id="arch-proj-meta" class="muted"></p>
+            </div>
+            <div class="toolbar-right">
+              <button id="btn-arch-pdf" class="btn btn-outline" type="button">Descargar PDF</button>
+              <button id="btn-arch-dxf" class="btn btn-outline" type="button">Descargar DXF</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="layout-studio">
+          <div class="card canvas-card">
+            <div class="canvas-topbar">
+              <div id="arch-version-label" class="version-heading">Plano aceptado</div>
+              <div id="arch-floor-switcher" class="floor-switcher"></div>
+            </div>
+            <div class="canvas-frame">
+              <canvas id="arch-canvas" width="820" height="540"></canvas>
+            </div>
+          </div>
+
+          <div class="studio-sidebar">
+            <div class="card">
+              <h4>Ficha técnica consolidada</h4>
+              <div id="arch-specs" class="stack-sm small"></div>
+            </div>
+
+            <div class="card">
+              <h4>Emitir dictamen técnico (US-09)</h4>
+              <form id="form-revision" class="stack-sm" novalidate>
+                <div class="field">
+                  <label>Dictamen reglado</label>
+                  <div class="decision-group">
+                    <label class="decision-pill decision-ok">
+                      <input type="radio" name="decision" value="APROBADO" required />
+                      <span>Aprobado</span>
+                    </label>
+                    <label class="decision-pill decision-warn">
+                      <input type="radio" name="decision" value="REQUIERE_AJUSTES" />
+                      <span>Requiere Ajustes</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="rev-comentarios">Observaciones técnicas</label>
+                  <textarea id="rev-comentarios" rows="4" placeholder="Obligatorio (mínimo 20 caracteres) cuando se selecciona Requiere Ajustes..."></textarea>
+                  <small id="rev-char-count" class="hint">0 caracteres</small>
+                </div>
+                <div id="rev-error" class="alert alert-error hidden"></div>
+                <button class="btn btn-primary btn-block" type="submit">Registrar dictamen y notificar</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h4>Historial de auditoría</h4>
+              <div id="arch-rev-history" class="stack-sm small"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal nativo: Nuevo Proyecto -->
+  <dialog id="dlg-new-project" class="modal">
+    <form id="form-new-project" class="stack">
+      <div class="modal-head">
+        <h3>Nuevo Proyecto Residencial</h3>
+        <button id="btn-close-new-project" class="btn-icon" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="field">
+        <label for="new-proj-nombre">Nombre del proyecto *</label>
+        <input id="new-proj-nombre" type="text" required placeholder="Ej. Residencia Los Pinos" />
+      </div>
+      <div class="field">
+        <label for="new-proj-desc">Descripción breve</label>
+        <textarea id="new-proj-desc" rows="3" placeholder="Objetivo o características clave de la vivienda..."></textarea>
+      </div>
+      <div id="new-proj-error" class="alert alert-error hidden"></div>
+      <div class="modal-actions">
+        <button id="btn-cancel-new-project" class="btn btn-secondary" type="button">Cancelar</button>
+        <button class="btn btn-primary" type="submit">Crear proyecto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal nativo: Confirmación de Aceptación (US-07) -->
+  <dialog id="dlg-accept" class="modal">
+    <div class="stack">
+      <div class="modal-head">
+        <h3>Confirmar aceptación formal</h3>
+        <button id="btn-close-accept" class="btn-icon" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+      <p id="dlg-accept-msg">
+        Al aceptar esta versión, quedará congelada en <strong>modo de solo lectura</strong> con estado
+        <strong>"Aceptada — Pendiente de revisión"</strong>. Se habilitarán la exportación PDF/DXF y la bandeja de revisión del arquitecto.
+      </p>
+      <div class="modal-actions">
+        <button id="btn-cancel-accept" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btn-confirm-accept" class="btn btn-success" type="button">Confirmar y bloquear versión</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal nativo: Comparador de Versiones (US-06) -->
+  <dialog id="dlg-compare" class="modal modal-wide">
+    <div class="stack">
+      <div class="modal-head">
+        <h3>Comparador de Versiones de Layout (US-06)</h3>
+        <button id="btn-close-compare" class="btn-icon" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+      <div class="compare-controls">
+        <div class="field">
+          <label for="cmp-sel-a">Versión A</label>
+          <select id="cmp-sel-a"></select>
+        </div>
+        <div class="field">
+          <label for="cmp-sel-b">Versión B</label>
+          <select id="cmp-sel-b"></select>
+        </div>
+        <div id="cmp-summary-badge" class="badge badge-primary" style="align-self:end;margin-bottom:8px"></div>
+      </div>
+      <div class="compare-canvases">
+        <div class="canvas-frame"><canvas id="cmp-canvas-a" width="440" height="330"></canvas></div>
+        <div class="canvas-frame"><canvas id="cmp-canvas-b" width="440" height="330"></canvas></div>
+      </div>
+      <div class="table-wrap compact-table">
+        <table class="data-table">
+          <thead>
+            <tr><th>Recinto</th><th>Versión A (m²)</th><th>Versión B (m²)</th><th>Diferencia</th></tr>
+          </thead>
+          <tbody id="cmp-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/static/canvas2d.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

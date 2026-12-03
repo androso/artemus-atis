@@ -1,4 +1,4 @@
-"""Request orchestration for project spaces (US-03)."""
+"""Vista de captura de espacios, preferencias y resumen (capa_presentacion, «view», US-03/04/10)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from src.controllers.resumen_controller import ResumenController
 
 
 class FrmEspacios:
-    """Maps HTTP request data and users to space controller operations."""
+    """Captura tipo, cantidad, área deseada, zona, preferencias y consulta el resumen."""
 
     def __init__(
         self,
@@ -22,71 +22,48 @@ class FrmEspacios:
         self._preferencias_controller = preferencias_controller
         self._resumen_controller = resumen_controller
 
-    def obtener_preferencias(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._preferencias_controller.obtener_preferencias(proyecto_id, usuario)
+    def listar_espacios(self, proyecto_id: str) -> dict[str, Any]:
+        return self._espacio_controller.listar_espacios(proyecto_id)
 
-    def guardar_preferencias(
-        self,
-        usuario: dict[str, Any],
-        proyecto_id: str,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        return self._preferencias_controller.guardar_preferencias(
-            proyecto_id=proyecto_id,
-            usuario=usuario,
-            estilo=payload.get("estilo"),
-            numero_plantas=payload.get("numero_plantas"),
-            estacionamientos=payload.get("estacionamientos"),
-            ampliacion=payload.get("ampliacion"),
-            distribucion_niveles=payload.get("distribucion_niveles"),
-        )
-
-    def consultar_resumen(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._resumen_controller.obtener_resumen(proyecto_id, usuario)
-
-    def listar_espacios(self, usuario: dict[str, Any], proyecto_id: str) -> dict[str, Any]:
-        return self._espacio_controller.listar_espacios(proyecto_id, usuario)
-
-    def agregar_espacio(
-        self,
-        usuario: dict[str, Any],
-        proyecto_id: str,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
+    def agregar_espacio(self, proyecto_id: str, datos: dict[str, Any]) -> dict[str, Any]:
         return self._espacio_controller.agregar_espacio(
             proyecto_id=proyecto_id,
-            usuario=usuario,
-            tipo=payload.get("tipo"),
-            zona=payload.get("zona"),
-            cantidad=payload.get("cantidad", 1),
-            area_deseada=payload.get("area_deseada"),
-            es_personalizado=payload.get("es_personalizado", False),
-            planta_preferida=payload.get("planta_preferida", 1),
+            tipo=datos.get("tipo"),
+            zona=datos.get("zona"),
+            cantidad=datos.get("cantidad", 1),
+            area_deseada=datos.get("area_deseada"),
+            es_personalizado=bool(datos.get("es_personalizado", False)),
+            planta_preferida=datos.get("planta_preferida", 1),
         )
 
     def editar_espacio(
-        self,
-        usuario: dict[str, Any],
-        proyecto_id: str,
-        espacio_id: str,
-        payload: dict[str, Any],
+        self, proyecto_id: str, espacio_id: str, datos: dict[str, Any]
     ) -> dict[str, Any]:
         return self._espacio_controller.editar_espacio(
             proyecto_id=proyecto_id,
             espacio_id=espacio_id,
-            usuario=usuario,
-            tipo=payload.get("tipo"),
-            zona=payload.get("zona"),
-            cantidad=payload.get("cantidad", 1),
-            area_deseada=payload.get("area_deseada"),
-            es_personalizado=payload.get("es_personalizado"),
-            planta_preferida=payload.get("planta_preferida", 1),
+            tipo=datos.get("tipo"),
+            zona=datos.get("zona"),
+            cantidad=datos.get("cantidad", 1),
+            area_deseada=datos.get("area_deseada"),
+            planta_preferida=datos.get("planta_preferida", 1),
         )
 
-    def eliminar_espacio(
-        self,
-        usuario: dict[str, Any],
-        proyecto_id: str,
-        espacio_id: str,
-    ) -> dict[str, Any]:
-        return self._espacio_controller.eliminar_espacio(proyecto_id, espacio_id, usuario)
+    def eliminar_espacio(self, proyecto_id: str, espacio_id: str) -> dict[str, Any]:
+        return self._espacio_controller.eliminar_espacio(proyecto_id, espacio_id)
+
+    def obtener_preferencias(self, proyecto_id: str) -> dict[str, Any]:
+        return self._preferencias_controller.obtener_preferencias(proyecto_id)
+
+    def guardar_preferencias(self, proyecto_id: str, datos: dict[str, Any]) -> dict[str, Any]:
+        return self._preferencias_controller.guardar_preferencias(
+            proyecto_id=proyecto_id,
+            estilo=datos.get("estilo"),
+            numero_plantas=datos.get("numero_plantas"),
+            estacionamientos=datos.get("estacionamientos"),
+            ampliacion=bool(datos.get("ampliacion", False)),
+            distribucion_niveles=datos.get("distribucion_niveles"),
+        )
+
+    def consultar_resumen(self, proyecto_id: str) -> dict[str, Any]:
+        return self._resumen_controller.obtener_resumen(proyecto_id)
