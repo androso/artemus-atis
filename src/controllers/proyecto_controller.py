@@ -14,6 +14,7 @@ from .exceptions import ErrorNegocio, ErrorNoEncontrado, ErrorPermiso, ErrorVali
 
 ESTADO_INICIAL = "BORRADOR"
 ESTADO_PENDIENTE_REVISION = "ACEPTADA_PENDIENTE_REVISION"
+ESTADOS_REQUISITOS_CONGELADOS = frozenset({ESTADO_PENDIENTE_REVISION, "APROBADO", "REQUIERE_AJUSTES"})
 NOMBRE_MAXIMO = 120
 DESCRIPCION_MAXIMA = 500
 
@@ -85,8 +86,8 @@ class ProyectoController:
     def verificar_requisitos_editables(self, proyecto_id: str, usuario: dict[str, Any]) -> None:
         """Call within the same transaction as the requirements write."""
         proyecto = self.verificar_acceso(proyecto_id, usuario, solo_propietario=True)
-        if proyecto["estado"] == ESTADO_PENDIENTE_REVISION:
-            raise ErrorNegocio("Los requisitos de una propuesta aceptada están congelados durante la revisión.")
+        if proyecto["estado"] in ESTADOS_REQUISITOS_CONGELADOS:
+            raise ErrorNegocio("Los requisitos de una propuesta aceptada están congelados después de la aceptación.")
 
     def verificar_acceso(
         self,

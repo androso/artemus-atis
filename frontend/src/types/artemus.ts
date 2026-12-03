@@ -336,3 +336,33 @@ export interface GenerarPropuestaResult {
   version: VersionLayout;
   versiones: VersionLayout[];
 }
+
+
+export interface RevisionTecnica {
+  revision_id: string;
+  version_id: string;
+  arquitecto_id: string;
+  arquitecto_nombre: string;
+  decision: 'APROBADO' | 'REQUIERE_AJUSTES';
+  comentarios_tecnicos: string;
+  fecha_revision: string;
+}
+
+export interface FichaAuditoria {
+  proyecto: ArtemusProject;
+  terreno: (Terreno & { area_construible: number }) | null;
+  espacios: EspacioRequerido[];
+  preferencias: PreferenciasVivienda | null;
+  propuesta: Propuesta | null;
+  version_aceptada: VersionLayout | null;
+  revisiones: RevisionTecnica[];
+}
+
+export interface NotificacionArtemus {
+  notificacion_id: string;
+  usuario_id: string;
+  proyecto_id: string;
+  mensaje: string;
+  fecha_creacion: string;
+  leida: boolean;
+}
