@@ -66,7 +66,7 @@ export default function ArtemusProjectPanel({ project, readOnly, onBack }: Artem
       {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly} />}
       {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly} />}
       {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly} />}
-      {activeStage === 'propuesta' && <PropuestaPanel projectId={project.proyecto_id} readOnly={readOnly} />}
+      {activeStage === 'propuesta' && <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} />}
     </section>
   );
 }

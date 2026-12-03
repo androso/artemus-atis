@@ -1,4 +1,4 @@
-import type { PropuestaElemento, PropuestaLayout, PropuestaTerreno } from '../types/artemus';
+import type { EstadoVersion, GeometriaEspacio, GeometriaLayout, GeometriaTerreno } from '../types/artemus';
 import { formatArea } from '../espacios/validation';
 
 /** Pixel rectangle on the canvas (origin top-left, y grows downward). */
@@ -20,7 +20,7 @@ export interface Transformacion {
 
 /** Fit the whole plot into ``anchoLienzo`` pixels, keeping ``margen`` free on every side. */
 export function crearTransformacion(
-  terreno: Pick<PropuestaTerreno, 'frente' | 'fondo'>,
+  terreno: Pick<GeometriaTerreno, 'frente' | 'fondo'>,
   anchoLienzo: number,
   margen: number,
   altoMaximo = Number.POSITIVE_INFINITY,
@@ -44,16 +44,16 @@ export function crearTransformacion(
   };
 }
 
-/** Floors that hold at least one element, in ascending order. */
-export function plantasDe(propuesta: Pick<PropuestaLayout, 'elementos'>): number[] {
-  return [...new Set(propuesta.elementos.map((elemento) => elemento.planta))].sort((a, b) => a - b);
+/** Every floor of the layout, 1..numero_plantas: a floor with only the stairs is still drawn. */
+export function plantasDe(geometria: Pick<GeometriaLayout, 'numero_plantas'>): number[] {
+  return Array.from({ length: Math.max(1, geometria.numero_plantas) }, (_, indice) => indice + 1);
 }
 
-export function elementosDePlanta(
-  propuesta: Pick<PropuestaLayout, 'elementos'>,
+export function espaciosDePlanta(
+  geometria: Pick<GeometriaLayout, 'espacios'>,
   planta: number,
-): PropuestaElemento[] {
-  return propuesta.elementos.filter((elemento) => elemento.planta === planta);
+): GeometriaEspacio[] {
+  return geometria.espacios.filter((espacio) => espacio.planta === planta);
 }
 
 export interface Etiqueta {
@@ -131,7 +131,7 @@ export function formatFechaVersion(iso: string): string {
   return new Intl.DateTimeFormat('es-SV', { dateStyle: 'medium', timeStyle: 'short' }).format(fecha);
 }
 
-export const ETIQUETAS_ESTADO: Record<PropuestaLayout['estado'], string> = {
+export const ETIQUETAS_ESTADO: Record<EstadoVersion, string> = {
   BORRADOR: 'Borrador',
   ACEPTADA: 'Aceptada',
   OBSOLETA: 'Obsoleta',

@@ -235,6 +235,14 @@ button { color: inherit; }
 .legend-swatch { display: inline-block; width: 14px; height: 10px; border: 1.5px solid var(--zone-color, #a3aaa2); border-radius: 2px; background: var(--zone-bg, #efefea); }
 .legend-circulacion { border-color: #cfd2c9; background: #e7e8e1; }
 .legend-retiro { border: 1px dashed #a3aaa2; background: transparent; }
+.legend-puerta { border: 0; border-top: 2px solid #8a4b16; border-radius: 0; background: transparent; height: 0; }
+.legend-ventana { height: 4px; border: 1px solid #3d7fb0; border-radius: 0; background: #fff; }
+.legend-estacionamiento { border: 1px dashed #5f665f; background: #f0f1ec; }
+.legend-ampliacion { border: 1px dashed #8a6a1f; background: rgba(232, 201, 120, 0.25); }
+.propuesta-advertencias { align-items: flex-start; }
+.propuesta-advertencias ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.version-chip.version-obsoleta { border-color: var(--line); background: #f0f1eb; color: var(--muted); }
+.version-chip.version-aceptada { border-color: #b9d3e9; background: #eef5fb; color: #2f5f88; }
 .balance-negative { color: #a63d35; font-weight: 700; }
 
 @media (max-width: 900px) {
