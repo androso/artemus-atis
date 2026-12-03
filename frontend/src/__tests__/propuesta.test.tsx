@@ -1,8 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ArtemusApiError, generatePropuesta, getPropuesta } from '../api/artemusClient';
+import {
+  ArtemusApiError,
+  compareVersions,
+  conflictosDe,
+  editVersionLayout,
+  generatePropuesta,
+  getPropuesta,
+  regeneratePropuesta,
+  restoreVersionLayout,
+} from '../api/artemusClient';
 import { PropuestaBalance, PropuestaPendientes } from '../components/PropuestaPanel';
+import { BarraEdicion, HistorialVersiones, TablaComparacion } from '../components/PropuestaVersiones';
+import type { ComparacionVersiones, ConflictoEspacial, VersionLayout } from '../types/artemus';
 import { formatArea } from '../espacios/validation';
+import { formatMetros } from '../propuesta/edicion';
 import {
   crearTransformacion,
   espaciosDePlanta,
@@ -152,5 +164,180 @@ describe('panel de propuesta US-05', () => {
     expect(markup).toContain('balance-negative');
     expect(markup).toContain(formatArea(geometria.balance_areas.total_circulacion));
     expect(markup).toContain(formatArea(geometria.balance_areas.total_construida));
+  });
+});
+
+const editada: VersionLayout = {
+  ...version,
+  version_id: 'v-3',
+  numero: 3,
+  codigo_version: 'v2.1',
+  geometria: { ...geometria, editado_manualmente: true, version_origen: 'v2.0' },
+};
+
+const comparacion: ComparacionVersiones = {
+  version_1: { version_id: 'v-2', codigo_version: 'v2.0', area_obtenida: 39.52 },
+  version_2: { version_id: 'v-3', codigo_version: 'v2.1', area_obtenida: 38.62 },
+  diferencia_area_total: -0.9,
+  recintos_modificados: 1,
+  resumen: 'v2.1 frente a v2.0: 1 de 3 recintos cambian (Sala 12.00 m² → 11.10 m², se movió 0.15 m).',
+  cambios: [
+    { id: 'r-sala-1', nombre: 'Sala', planta: 1, area_v1: 12, area_v2: 11.1, delta_area: -0.9, desplazamiento_m: 0.15 },
+    { id: 'r-cocina-1', nombre: 'Cocina', planta: 1, area_v1: 12, area_v2: 12, delta_area: 0, desplazamiento_m: 0 },
+    { id: 'r-dorm-1', nombre: 'Dormitorio Principal', planta: 2, area_v1: 15.52, area_v2: null, delta_area: -15.52, desplazamiento_m: null },
+  ],
+};
+
+describe('cliente de edición y versiones US-06', () => {
+  it('regenera, edita, restaura y compara con los endpoints del contrato', async () => {
+    const resultado = { ok: true, mensaje: 'ok', propuesta: propuestaRegistro, version: editada, versiones: [editada, version] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(resultado, 201))
+      .mockResolvedValueOnce(jsonResponse(resultado, 201))
+      .mockResolvedValueOnce(jsonResponse(resultado, 201))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, comparacion }));
+    vi.stubGlobal('fetch', fetchMock);
+    const cambio = { id: 'r-sala-1', planta: 1, x: 1, y: 1, ancho: 2.7, alto: 4 };
+
+    await regeneratePropuesta('p-1');
+    const edicion = await editVersionLayout('p-1', 'v-2', [cambio]);
+    await restoreVersionLayout('p-1', 'v-1');
+    const resultadoComparacion = await compareVersions('p-1', 'v-2', 'v-3');
+
+    expect(edicion.version.geometria).toMatchObject({ editado_manualmente: true, version_origen: 'v2.0' });
+    expect(resultadoComparacion).toEqual(comparacion);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/proyectos/p-1/propuesta/regenerar', {
+      method: 'POST', credentials: 'include',
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/proyectos/p-1/versiones/v-2/editar', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ espacios: [cambio] }),
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/proyectos/p-1/versiones/v-1/restaurar', {
+      method: 'POST', credentials: 'include',
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/proyectos/p-1/propuesta/comparar?v1=v-2&v2=v-3', {
+      method: 'GET', credentials: 'include',
+    });
+  });
+
+  it('lee los conflictos de una edición rechazada', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({
+      ok: false,
+      error: 'La edición no se guardó: corrija los recintos marcados en rojo.',
+      detalles: {
+        conflictos: [
+          { tipo: 'SOLAPE', espacio_id: 'r-sala-1', otro_espacio_id: 'r-cocina-1', mensaje: 'Colisión entre Sala y Cocina.' },
+          { tipo: 'SIN_ACCESO', espacio_id: 'r-cocina-1', nombre: 'Cocina', mensaje: "'Cocina' no tiene acceso." },
+          { tipo: 'DESCONOCIDO', mensaje: 'se ignora' },
+        ],
+      },
+    }, 422)));
+
+    const error = await editVersionLayout('p-1', 'v-2', []).catch((caught: unknown) => caught);
+
+    expect((error as ArtemusApiError).status).toBe(422);
+    expect(conflictosDe(error)).toEqual([
+      { tipo: 'SOLAPE', espacio_id: 'r-sala-1', otro_espacio_id: 'r-cocina-1', mensaje: 'Colisión entre Sala y Cocina.' },
+      { tipo: 'SIN_ACCESO', espacio_id: 'r-cocina-1', nombre: 'Cocina', mensaje: "'Cocina' no tiene acceso." },
+    ]);
+    expect(conflictosDe(new Error('otro'))).toEqual([]);
+  });
+});
+
+describe('panel de edición y versiones US-06', () => {
+  const [sala, cocina] = geometria.espacios;
+  const props = {
+    codigoBase: 'v2.0',
+    recintos: [sala, cocina],
+    seleccionado: sala,
+    cambios: 1,
+    guardando: false,
+    onSeleccionar: () => undefined,
+    onMedida: () => undefined,
+    onGuardar: () => undefined,
+    onDescartar: () => undefined,
+  };
+
+  it('con conflictos, la barra se pone roja, los lista y bloquea el guardado', () => {
+    const conflictos: ConflictoEspacial[] = [
+      { tipo: 'SOLAPE', espacio_id: sala.id, otro_espacio_id: cocina.id, mensaje: "Colisión entre 'Sala' y 'Cocina' en planta 1." },
+    ];
+
+    const markup = renderToStaticMarkup(<BarraEdicion {...props} conflictos={conflictos} />);
+
+    expect(markup).toContain('edicion-barra-error');
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('corrija los recintos marcados en rojo');
+    expect(markup).toContain('Colisión entre &#x27;Sala&#x27; y &#x27;Cocina&#x27; en planta 1.');
+    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>.*Guardar como nueva versión/);
+  });
+
+  it('sin conflictos permite guardar y muestra las medidas del recinto', () => {
+    const markup = renderToStaticMarkup(<BarraEdicion {...props} conflictos={[]} />);
+
+    expect(markup).not.toContain('edicion-barra-error');
+    expect(markup).toContain('Editando a partir de v2.0');
+    expect(markup).toContain('1 recinto modificado, sin conflictos visibles.');
+    expect(markup).not.toMatch(/<button[^>]*disabled=""[^>]*>.*Guardar como nueva versión/);
+    expect(markup).toContain('id="edicion-ancho"');
+    expect(markup).toContain(`${formatArea(12)} m²`);
+  });
+
+  it('sin cambios no deja guardar', () => {
+    const markup = renderToStaticMarkup(<BarraEdicion {...props} cambios={0} conflictos={[]} />);
+
+    expect(markup).toContain('Sin cambios todavía.');
+    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>.*Guardar como nueva versión/);
+  });
+
+  it('el historial muestra todas las versiones con su origen y solo restaura las que no son de trabajo', () => {
+    const markup = renderToStaticMarkup(
+      <HistorialVersiones
+        versiones={[editada, { ...version, es_activa: false, estado: 'OBSOLETA' }, versionObsoleta]}
+        seleccionadaId="v-3"
+        readOnly={false}
+        ocupado={false}
+        onAbrir={() => undefined}
+        onRestaurar={() => undefined}
+      />,
+    );
+
+    expect(markup).toContain('Historial inmutable de versiones');
+    expect(markup).toContain('Editada de v2.0');
+    expect(markup).toContain('Generada');
+    expect(markup.match(/Abrir 2D/g)).toHaveLength(3);
+    expect(markup).not.toContain('Restaurar v2.1');
+    expect(markup).toContain('Restaurar v2.0 como versión de trabajo');
+    expect(markup).toContain('Restaurar v1.0 como versión de trabajo');
+  });
+
+  it('el historial de un arquitecto no ofrece restaurar', () => {
+    const markup = renderToStaticMarkup(
+      <HistorialVersiones
+        versiones={[version, versionObsoleta]}
+        seleccionadaId="v-2"
+        readOnly
+        ocupado={false}
+        onAbrir={() => undefined}
+        onRestaurar={() => undefined}
+      />,
+    );
+
+    expect(markup).not.toContain('Restaurar');
+  });
+
+  it('la tabla del comparador muestra áreas, diferencias y desplazamientos', () => {
+    const markup = renderToStaticMarkup(<TablaComparacion comparacion={comparacion} />);
+
+    expect(markup).toContain(comparacion.resumen);
+    expect(markup).toContain('v2.0 (m²)');
+    expect(markup).toContain('v2.1 (m²)');
+    expect(markup).toContain(`−${formatArea(0.9)}`);
+    expect(markup).toContain(`<td>${formatMetros(0.15)}</td>`);
+    expect(markup).toContain('—'); // the bedroom is missing from v2.1
+    expect(markup.match(/comparador-modificado/g)).toHaveLength(2);
   });
 });

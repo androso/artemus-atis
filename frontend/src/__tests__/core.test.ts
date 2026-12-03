@@ -5,6 +5,7 @@ import {
   EXTERIOR_WALL_CM,
   INTERIOR_WALL_CM,
   artemusVersionToSpacePlan,
+  spacePlanToArtemusSpaces,
   wallLengthCm,
 } from '../utils/artemusToPlan';
 import { geometria, proyecto, version } from './propuestaFixture';
@@ -199,5 +200,52 @@ describe('artemusVersionToSpacePlan', () => {
     expect(ventana.widthCm).toBe(70);
     // Its center moves from 60 cm to 45 cm so the 70 cm window ends 10 cm before the corner.
     expect(ventana.offsetCm).toBe(45);
+  });
+});
+
+describe('spacePlanToArtemusSpaces', () => {
+  it('ida y vuelta: el plano sin editar devuelve los mismos espacios', () => {
+    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
+
+    expect(spacePlanToArtemusSpaces(plan, versionDelMotor)).toEqual(versionDelMotor.geometria.espacios);
+  });
+
+  it('lleva a metros el recinto movido o redimensionado en el editor y conserva sus datos', () => {
+    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
+    const base = versionDelMotor.geometria.espacios.find((e) => !e.es_circulacion && e.planta === 2)!;
+    const room = plan.floors[1].rooms.find((r) => r.id === base.id)!;
+    // Move it 50 cm along x and make it 30 cm deeper.
+    room.polygon = room.polygon.map((p, indice) => ({
+      x: p.x + 50,
+      y: indice >= 2 ? p.y + 30 : p.y,
+    }));
+
+    const espacios = spacePlanToArtemusSpaces(plan, versionDelMotor);
+    const editado = espacios.find((e) => e.id === base.id)!;
+
+    expect(editado).toMatchObject({
+      id: base.id, nombre: base.nombre, zona: base.zona, tipo: base.tipo, planta: 2,
+      area_solicitada: base.area_solicitada, espacio_requerido_id: base.espacio_requerido_id,
+    });
+    expect(editado.x).toBeCloseTo(base.x + 0.5, 2);
+    expect(editado.y).toBeCloseTo(base.y, 2);
+    expect(editado.ancho).toBeCloseTo(base.ancho, 2);
+    expect(editado.alto).toBeCloseTo(base.alto + 0.3, 2);
+    expect(editado.area_obtenida).toBeCloseTo(editado.ancho * editado.alto, 2);
+    const otros = espacios.filter((e) => e.id !== base.id);
+    expect(otros).toEqual(versionDelMotor.geometria.espacios.filter((e) => e.id !== base.id));
+  });
+
+  it('ignora recintos que la versión no conoce y conserva los que el plano ya no tiene', () => {
+    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
+    const [primero, ...resto] = plan.floors[0].rooms;
+    plan.floors[0].rooms = [...resto, { ...primero, id: 'nuevo-del-editor' }];
+
+    const espacios = spacePlanToArtemusSpaces(plan, versionDelMotor);
+
+    expect(espacios.map((e) => e.id)).toEqual(versionDelMotor.geometria.espacios.map((e) => e.id));
+    expect(espacios.find((e) => e.id === primero.id)).toEqual(
+      versionDelMotor.geometria.espacios.find((e) => e.id === primero.id),
+    );
   });
 });
