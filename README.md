@@ -86,11 +86,11 @@ Cómo se distribuye cada planta (`src/controllers/layout_engine.py`, funciones p
 - Los `estacionamientos` de las preferencias se ubican en planta baja (frente a la vivienda o en una columna lateral, la opción que reduzca menos los recintos), salvo que ya exista una Cochera entre los espacios.
 - Con `ampliacion`, `zona_ampliacion` reserva la franja libre más grande de la planta baja; si no queda espacio, se agrega una advertencia.
 - Si el área solicitada cabe en el área construible pero no queda lugar para pasillos, todos los recintos de la planta se reducen en la misma proporción y una advertencia lo indica (`factor_escala`). Si tendrían que quedar por debajo del 25 % de su área, la API responde 422.
-- `puertas` se ubican en los muros que un recinto comparte con la circulación (o con el recinto vecino que da a ella), con una puerta `principal` en el frente de la planta baja. `ventanas` se ubican en los muros exteriores.
+- `puertas` tiene dos tipos. `tipo: 'paso'` es un vano sin hoja en cada muro donde se tocan dos piezas de circulación (vestíbulo, pasillos y escalera), así que forman una sola red. `tipo: 'puerta'` une cada recinto con la circulación, o con un recinto que ya tiene acceso. La puerta `principal` va en un muro exterior de la circulación (o de un recinto social), el más cercano a la calle. Desde ella se llega a todos los espacios de todas las plantas, pasando por la escalera. `ventanas` se ubican en los muros exteriores.
 - `validar_geometria` comprueba que ningún recinto salga del área construible ni se solape con otro de la misma planta (tolerancia de 2 cm).
 - `balance_areas` compara el área solicitada con la obtenida de cada recinto y suma la circulación.
 
-El frontend convierte una versión al formato de plano de SpacePlanner 2D con `artemusVersionToSpacePlan` (`frontend/src/utils/artemusToPlan.ts`, tipos en `frontend/src/types/plan.ts`): centímetros, una `Floor` por planta, muros compartidos sin duplicar y puertas y ventanas alojadas en su muro. La pestaña Propuesta 2D lo descarga en JSON con **Exportar a SpacePlanner 2D**, hasta que el editor (US-12) esté en `main`.
+El frontend convierte una versión al formato de plano de SpacePlanner 2D con `artemusVersionToSpacePlan` (`frontend/src/utils/artemusToPlan.ts`, tipos en `frontend/src/types/plan.ts`): centímetros, una `Floor` por planta, muros compartidos sin duplicar y puertas, vanos (`passthrough`) y ventanas alojados en su muro. La pestaña Propuesta 2D lo descarga en JSON con **Exportar a SpacePlanner 2D**, hasta que el editor (US-12) esté en `main`.
 
 ### Agregar tablas a la base de datos
 
