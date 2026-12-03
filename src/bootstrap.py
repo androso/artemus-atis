@@ -12,6 +12,7 @@ from src.controllers.preferencias_controller import PreferenciasController
 from src.controllers.propuesta_controller import PropuestaController
 from src.controllers.exportacion_controller import ExportacionController
 from src.controllers.proyecto_controller import ProyectoController
+from src.controllers.resumen_controller import ResumenController
 from src.controllers.terreno_controller import TerrenoController
 from src.models.conexion import ConexionBD
 from src.models.usuario_dao import UsuarioDAO
@@ -31,6 +32,7 @@ class ArtemusAppContext:
     espacio_controller: EspacioController
     preferencias_controller: PreferenciasController
     frm_espacios: FrmEspacios
+    resumen_controller: ResumenController
     proyecto_controller: ProyectoController
     terreno_controller: TerrenoController
     frm_terreno: FrmTerreno
@@ -57,13 +59,15 @@ def crear_aplicacion(
     preferencias_controller = PreferenciasController(conexion_bd, proyecto_controller)
     espacio_controller = EspacioController(conexion_bd, proyecto_controller)
     propuesta_controller = PropuestaController(conexion_bd, proyecto_controller)
+    resumen_controller = ResumenController(conexion_bd, proyecto_controller)
     return ArtemusAppContext(
         conexion_bd=conexion_bd,
         auth_controller=auth_controller,
         frm_login=FrmLogin(auth_controller),
         espacio_controller=espacio_controller,
         preferencias_controller=preferencias_controller,
-        frm_espacios=FrmEspacios(espacio_controller, preferencias_controller),
+        frm_espacios=FrmEspacios(espacio_controller, preferencias_controller, resumen_controller),
+        resumen_controller=resumen_controller,
         proyecto_controller=proyecto_controller,
         terreno_controller=terreno_controller,
         frm_terreno=FrmTerreno(terreno_controller, proyecto_controller),
