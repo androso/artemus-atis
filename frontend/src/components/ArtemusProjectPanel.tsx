@@ -4,6 +4,7 @@ import type { ArtemusProject } from '../types/artemus';
 import EspaciosPanel from './EspaciosPanel';
 import PreferenciasPanel from './PreferenciasPanel';
 import PropuestaPanel from './PropuestaPanel';
+import ResumenPanel from './ResumenPanel';
 import TerrenoForm from './TerrenoForm';
 import RevisionPanel from './RevisionPanel';
 
@@ -20,7 +21,7 @@ const STAGES = [
   { id: 'terreno', label: '1. Terreno', enabled: true },
   { id: 'espacios', label: '2. Espacios', enabled: true },
   { id: 'preferencias', label: '3. Preferencias', enabled: true },
-  { id: 'resumen', label: '4. Resumen', enabled: false },
+  { id: 'resumen', label: '4. Resumen', enabled: true },
   { id: 'propuesta', label: '5. Propuesta 2D', enabled: true },
   { id: 'revision', label: '6. Revisión', enabled: true },
 ] as const;
@@ -65,6 +66,13 @@ export default function ArtemusProjectPanel({ project, readOnly, canExport, onBa
       {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || requisitosCongelados} />}
       {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
       {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
+      {activeStage === 'resumen' && (
+        <ResumenPanel
+          projectId={project.proyecto_id}
+          canEdit={!readOnly && !requisitosCongelados}
+          onNavigate={(stage) => setActiveStage(stage)}
+        />
+      )}
       {activeStage === 'propuesta' && (
         <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} canExport={canExport} onAccepted={onAccepted} />
       )}

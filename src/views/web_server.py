@@ -30,6 +30,7 @@ RUTA_ESPACIO = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/espacios/(?P<espacio_id>[A-Za-z0-9-]{1,64})"
 )
 RUTA_PREFERENCIAS = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/preferencias")
+RUTA_RESUMEN = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/resumen")
 RUTA_EXPORTACION = re.compile(r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/exportar/(?P<formato>pdf|dxf)")
 RUTA_PROPUESTA = re.compile(
     r"/api/proyectos/(?P<proyecto_id>[A-Za-z0-9-]{1,64})/propuesta(?:/(?P<accion>generar|regenerar|comparar))?"
@@ -252,6 +253,17 @@ def create_server(
             """Routes under /api/proyectos (US-02 to US-06). Domain errors reach _dispatch."""
             frm_terreno = self._server.context.frm_terreno
             frm_generador = self._server.context.frm_generador_layout
+
+            match_resumen = RUTA_RESUMEN.fullmatch(path)
+            if match_resumen is not None:
+                if method != "GET":
+                    self._send_error(HTTPStatus.METHOD_NOT_ALLOWED, "Método no permitido.")
+                    return
+                result = self._server.context.frm_espacios.consultar_resumen(
+                    self._usuario_actual(), match_resumen["proyecto_id"]
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
 
             auditoria = re.fullmatch(r"/api/proyectos/([A-Za-z0-9-]{1,64})/(auditoria|revision)", path)
             if auditoria:
