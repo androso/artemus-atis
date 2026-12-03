@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronRight, FolderPlus, Trash2 } from 'lucide-react';
 import {
   ArtemusApiError,
@@ -14,7 +14,7 @@ interface ProjectsPanelProps {
 }
 
 type ProjectField = 'nombre' | 'descripcion';
-const ARCHITECT_REFRESH_MS = 5_000;
+const PROJECT_REFRESH_MS = 5_000;
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof ArtemusApiError) {
@@ -39,6 +39,8 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // A refresh started before a local write must not overwrite the newer result.
+  const localRevision = useRef(0);
 
   useEffect(() => {
     let isActive = true;
@@ -47,16 +49,15 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
     async function refreshProjects() {
       if (isRefreshing) return;
       isRefreshing = true;
+      const revision = localRevision.current;
       try {
         const items = await listArtemusProjects();
-        if (!isActive) return;
+        if (!isActive || revision !== localRevision.current) return;
         setProjects(items);
         setListError(null);
-        if (!isOwner) {
-          setSelected((current) => current
-            ? items.find((project) => project.proyecto_id === current.proyecto_id) ?? null
-            : null);
-        }
+        setSelected((current) => current
+          ? items.find((project) => project.proyecto_id === current.proyecto_id) ?? null
+          : null);
       } catch (error: unknown) {
         if (!isActive) return;
         setListError(getErrorMessage(error));
@@ -71,8 +72,8 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
     }
 
     void refreshProjects();
-    const interval = isOwner ? undefined : window.setInterval(refreshWhenVisible, ARCHITECT_REFRESH_MS);
-    if (!isOwner) document.addEventListener('visibilitychange', refreshWhenVisible);
+    const interval = window.setInterval(refreshWhenVisible, PROJECT_REFRESH_MS);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
       isActive = false;
       window.clearInterval(interval);
@@ -91,6 +92,7 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
     setIsCreating(true);
     try {
       const project = await createArtemusProject({ nombre: nombre.trim(), descripcion: descripcion.trim() });
+      localRevision.current += 1;
       setProjects((previous) => [project, ...(previous ?? [])]);
       setNombre('');
       setDescripcion('');
@@ -113,6 +115,7 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
     setListError(null);
     try {
       await deleteArtemusProject(project.proyecto_id);
+      localRevision.current += 1;
       setProjects((previous) => (previous ?? []).filter((item) => item.proyecto_id !== project.proyecto_id));
     } catch (error: unknown) {
       setListError(getErrorMessage(error));
@@ -131,6 +134,7 @@ export default function ProjectsPanel({ session }: ProjectsPanelProps) {
           : session.usuario.rol === 'ARQUITECTO'}
         onBack={() => setSelected(null)}
         onAccepted={(estado) => {
+          localRevision.current += 1;
           const actualizado = { ...selected, estado };
           setSelected((actual) => actual?.proyecto_id === actualizado.proyecto_id ? actualizado : actual);
           setProjects((actual) => actual?.map((project) =>

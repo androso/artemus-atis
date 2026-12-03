@@ -14,12 +14,14 @@ export default function RevisionPanel({ project, isArchitect, onReviewed }: {
   const [busy, setBusy] = useState(false);
   const [inspect, setInspect] = useState(false);
   const [floor, setFloor] = useState(1);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   useEffect(() => {
     let active = true;
+    setError('');
     getFichaAuditoria(project.proyecto_id).then(f => { if (active) setFicha(f); })
       .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : 'No se pudo cargar la ficha.'); });
     return () => { active = false; };
-  }, [project.proyecto_id, project.estado]);
+  }, [project.proyecto_id, project.estado, loadAttempt]);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!ficha?.version_aceptada || busy) return;
@@ -28,9 +30,16 @@ export default function RevisionPanel({ project, isArchitect, onReviewed }: {
     }
     setBusy(true); setError('');
     try {
-      await submitRevision(project.proyecto_id, { decision, comentarios_tecnicos: comments, version_id: ficha.version_aceptada.version_id });
-      setFicha(await getFichaAuditoria(project.proyecto_id));
-      setComments(''); onReviewed(decision);
+      const revision = await submitRevision(project.proyecto_id, { decision, comentarios_tecnicos: comments, version_id: ficha.version_aceptada.version_id });
+      setFicha(current => current && ({
+        ...current,
+        proyecto: { ...current.proyecto, estado: revision.decision },
+        propuesta: current.propuesta && { ...current.propuesta, estado: revision.decision },
+        revisiones: [revision, ...current.revisiones.filter(r => r.revision_id !== revision.revision_id)],
+      }));
+      setComments('');
+      onReviewed(revision.decision);
+      setLoadAttempt(attempt => attempt + 1);
     } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo emitir el dictamen.'); }
     finally { setBusy(false); }
   }
@@ -43,7 +52,7 @@ export default function RevisionPanel({ project, isArchitect, onReviewed }: {
   return <section aria-label="Revisión técnica">
     <h2>Ficha de auditoría técnica</h2>
     {error && <p role="alert">{error}</p>}
-    {!ficha ? <p>Cargando ficha…</p> : <>
+    {!ficha ? (error ? <button type="button" className="button" onClick={() => setLoadAttempt(attempt => attempt + 1)}>Intentar de nuevo</button> : <p>Cargando ficha…</p>) : <>
       <p>{ficha.proyecto.nombre} · {ficha.proyecto.estado} — Propietario: {ficha.proyecto.propietario_nombre}</p>
       <p>{ficha.proyecto.descripcion}</p>
       <h3>Terreno</h3>

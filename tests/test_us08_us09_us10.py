@@ -1,7 +1,7 @@
 """US-09 rules and HTTP boundaries; US-08/10 exports are covered in the E2E."""
 from unittest.mock import patch
 
-from test_us05_us06_us07_layout import _ServidorPropuestaHTTP
+from test_us05_us06_us07_layout import _ServidorPropuestaHTTP, TERRENO_BASE, _preferencias
 from src.models.revision_dao import RevisionDAO
 from src.models.notificacion_dao import NotificacionDAO
 
@@ -74,6 +74,31 @@ class TestRevisionHTTP(_ServidorPropuestaHTTP):
         for _ in range(2):
             self.assertEqual(self._request("POST", f"/api/notificaciones/{n['notificacion_id']}/leer", {}, self.duena)[0], 200)
         self.assertTrue(self._request("GET", "/api/notificaciones", cookie=self.duena)[1]["notificaciones"][0]["leida"])
+
+    def test_dictamen_preserva_requisitos_y_estado_al_regenerar(self):
+        self.aceptar()
+        original = self.ficha()
+        espacio_id = original["espacios"][0]["espacio_id"]
+        for decision in ("REQUIERE_AJUSTES", "APROBADO"):
+            with self.subTest(decision=decision):
+                self.assertEqual(self.revisar({"decision": decision, "comentarios_tecnicos": "Revisar ventilación natural."})[0], 201)
+                for method, path, payload in (
+                    ("PUT", "terreno", {**TERRENO_BASE, "orientacion": "SUR"}),
+                    ("POST", "espacios", {"tipo": "Cocina", "zona": "servicio", "cantidad": 1, "area_deseada": 12}),
+                    ("PUT", f"espacios/{espacio_id}", {"tipo": "Sala", "zona": "social", "cantidad": 1, "area_deseada": 21}),
+                    ("DELETE", f"espacios/{espacio_id}", None),
+                    ("PUT", "preferencias", {**_preferencias(), "estacionamientos": 2}),
+                ):
+                    status, body, _ = self._request(method, f"{self.base}/{path}", payload, self.duena)
+                    self.assertEqual(status, 422, body)
+                status, body, _ = self._request("POST", f"{self.base}/propuesta/regenerar", cookie=self.duena)
+                self.assertEqual(status, 201, body)
+                self.assertEqual(body["propuesta"]["estado"], decision)
+                ficha = self.ficha()
+                self.assertEqual(ficha["proyecto"]["estado"], decision)
+                self.assertEqual(ficha["propuesta"]["estado"], decision)
+                for key in ("terreno", "espacios", "preferencias", "version_aceptada"):
+                    self.assertEqual(ficha[key], original[key])
 
     def test_transaccion_revierte_revision_estados_y_notificacion(self):
         self.aceptar()

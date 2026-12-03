@@ -399,7 +399,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
   }
 
   const ocupado = accion !== null || edicion !== null;
-  const congelada = consulta.propuesta?.estado === 'ACEPTADA_PENDIENTE_REVISION';
+  const congelada = consulta.versiones.some(version => version.estado === 'ACEPTADA');
   const soloLectura = readOnly;
   const hayPendientes = consulta.pendientes.length > 0;
   const version = edicion?.base
@@ -443,7 +443,7 @@ export default function PropuestaPanel({ project, readOnly, canExport = false, o
       </header>
 
       {!soloLectura && <PropuestaPendientes pendientes={consulta.pendientes} />}
-      {congelada && !readOnly && <p className="banner" role="status">La versión aceptada sigue activa durante la revisión. Puede restaurarla como copia editable o generar alternativas sin modificarla.</p>}
+      {congelada && !readOnly && <p className="banner" role="status">La versión aceptada sigue activa después de la aceptación. Puede restaurarla como copia editable o generar alternativas sin modificarla.</p>}
       {porAceptar && (
         <dialog
           ref={dialogo}

@@ -28,7 +28,7 @@ const STAGES = [
 type Stage = (typeof STAGES)[number]['id'];
 
 export default function ArtemusProjectPanel({ project, readOnly, canExport, onBack, onAccepted }: ArtemusProjectPanelProps) {
-  const pendienteRevision = project.estado === 'ACEPTADA_PENDIENTE_REVISION';
+  const requisitosCongelados = ['ACEPTADA_PENDIENTE_REVISION', 'APROBADO', 'REQUIERE_AJUSTES'].includes(project.estado);
   const [activeStage, setActiveStage] = useState<Stage>(readOnly ? 'revision' : 'terreno');
 
   return (
@@ -62,13 +62,13 @@ export default function ArtemusProjectPanel({ project, readOnly, canExport, onBa
         })}
       </nav>
 
-      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || pendienteRevision} />}
-      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
-      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || pendienteRevision} />}
+      {activeStage === 'terreno' && <TerrenoForm project={project} readOnly={readOnly || requisitosCongelados} />}
+      {activeStage === 'espacios' && <EspaciosPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
+      {activeStage === 'preferencias' && <PreferenciasPanel projectId={project.proyecto_id} readOnly={readOnly || requisitosCongelados} />}
       {activeStage === 'propuesta' && (
         <PropuestaPanel key={project.proyecto_id} project={project} readOnly={readOnly} canExport={canExport} onAccepted={onAccepted} />
       )}
-      {activeStage === 'revision' && <RevisionPanel project={project} isArchitect={readOnly} onReviewed={onAccepted} />}
+      {activeStage === 'revision' && <RevisionPanel key={project.proyecto_id} project={project} isArchitect={readOnly} onReviewed={onAccepted} />}
 
     </section>
   );

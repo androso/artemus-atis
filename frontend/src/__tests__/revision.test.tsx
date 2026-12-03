@@ -4,6 +4,11 @@ import { getFichaAuditoria, submitRevision, listNotificaciones, markNotification
 import ArtemusProjectPanel from '../components/ArtemusProjectPanel';
 import { proyecto, version, propuestaRegistro } from './propuestaFixture';
 
+// Isolate the stage's read-only contract from the terreno component's async fetch.
+vi.mock('../components/TerrenoForm', () => ({
+  default: ({ readOnly }: { readOnly: boolean }) => <div data-read-only={String(readOnly)} />,
+}));
+
 const revision = { revision_id: 'r1', version_id: version.version_id, arquitecto_id: 'a1', arquitecto_nombre: 'Arquitecta Ana', decision: 'APROBADO', comentarios_tecnicos: '', fecha_revision: '2026-12-03T12:00:00Z' };
 const notification = { notificacion_id: 'n1', usuario_id: 'u1', proyecto_id: proyecto.proyecto_id, mensaje: 'Revisión aprobada', fecha_creacion: revision.fecha_revision, leida: false };
 function respond(body: unknown, status = 200) {
@@ -42,6 +47,14 @@ describe('US-09 API', () => {
     await expect(listNotificaciones()).rejects.toMatchObject({ status: 502 });
     respond({ ok: true, revision: { ...revision, decision: 'OTRO' } });
     await expect(submitRevision('p1', { decision: 'APROBADO', comentarios_tecnicos: '', version_id: 'v1' })).rejects.toMatchObject({ status: 502 });
+  });
+  it.each(['ACEPTADA_PENDIENTE_REVISION', 'REQUIERE_AJUSTES', 'APROBADO'])('congela los requisitos para el propietario en estado %s', estado => {
+    const html = renderToStaticMarkup(<ArtemusProjectPanel project={{ ...proyecto, estado }} readOnly={false} canExport onBack={() => {}} onAccepted={() => {}} />);
+    expect(html).toContain('data-read-only="true"');
+  });
+  it('mantiene los requisitos editables antes de aceptar', () => {
+    const html = renderToStaticMarkup(<ArtemusProjectPanel project={{ ...proyecto, estado: 'BORRADOR' }} readOnly={false} canExport onBack={() => {}} onAccepted={() => {}} />);
+    expect(html).toContain('data-read-only="false"');
   });
   it('abre automáticamente la revisión para arquitectos incluso antes de aceptar', () => {
     const html = renderToStaticMarkup(<ArtemusProjectPanel project={{ ...proyecto, estado: 'BORRADOR' }} readOnly canExport onBack={() => {}} onAccepted={() => {}} />);
