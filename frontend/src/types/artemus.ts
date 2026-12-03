@@ -242,6 +242,60 @@ export interface GeometriaLayout {
   factor_escala: number;
   advertencias: string[];
   balance_areas: BalanceAreas;
+  /** US-06: saved from a manual edit of `version_origen` (e.g. "v1.0"). */
+  editado_manualmente?: boolean;
+  version_origen?: string;
+  /** US-06: a copy of this earlier version, restored as the working draft. */
+  restaurada_desde?: string;
+}
+
+/** A room moved or resized by hand (US-06): what `editVersionLayout` sends. */
+export interface EspacioEditado {
+  id: string;
+  planta: number;
+  x: number;
+  y: number;
+  ancho: number;
+  alto: number;
+}
+
+export type TipoConflicto =
+  | 'SOLAPE'
+  | 'FUERA_DE_LIMITES'
+  | 'DIMENSION_INVALIDA'
+  | 'SIN_ACCESO'
+  | 'SIN_ENTRADA'
+  | 'CIRCULACION_FIJA';
+
+/** Why an edited layout cannot be saved; `espacio_id` is the room to mark in red. */
+export interface ConflictoEspacial {
+  tipo: TipoConflicto;
+  mensaje: string;
+  espacio_id?: string;
+  otro_espacio_id?: string;
+  nombre?: string;
+  otro_nombre?: string;
+}
+
+/** One room in a comparison; areas are null when the room is not in that version. */
+export interface CambioRecinto {
+  id: string;
+  nombre: string;
+  planta: number;
+  area_v1: number | null;
+  area_v2: number | null;
+  delta_area: number;
+  desplazamiento_m: number | null;
+}
+
+/** GET /api/proyectos/<id>/propuesta/comparar?v1=…&v2=… */
+export interface ComparacionVersiones {
+  version_1: { version_id: string; codigo_version: string; area_obtenida: number };
+  version_2: { version_id: string; codigo_version: string; area_obtenida: number };
+  diferencia_area_total: number;
+  cambios: CambioRecinto[];
+  recintos_modificados: number;
+  resumen: string;
 }
 
 /** One immutable version of the proposal. Only `estado` ever changes. */
@@ -274,7 +328,7 @@ export interface PropuestaResponse {
   pendientes: string[];
 }
 
-/** POST /api/proyectos/<id>/propuesta/generar. */
+/** POST …/propuesta/generar and …/regenerar, and POST …/versiones/<vid>/editar and …/restaurar. */
 export interface GenerarPropuestaResult {
   ok: boolean;
   mensaje: string;

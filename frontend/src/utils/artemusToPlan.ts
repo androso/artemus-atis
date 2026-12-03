@@ -7,6 +7,8 @@ import type {
 import { DEFAULT_LAYERS, type Floor, type Opening, type Plan, type Point, type Room, type Wall } from '../types/plan';
 
 // Artemus geometry is in meters with y = 0 at the street; SpacePlanner works in centimeters.
+// `artemusVersionToSpacePlan` opens a version in the editor (US-05), and
+// `spacePlanToArtemusSpaces` turns the edited plan back into spaces (US-06).
 
 const FLOOR_FINISH_BY_ZONE: Record<string, string> = {
   social: '#f5f0e6',
@@ -24,6 +26,10 @@ const SNAP_CM = 1;
 
 function toCm(meters: number): number {
   return Math.round(meters * 1000) / 10;
+}
+
+function toMeters(centimeters: number): number {
+  return Math.round(centimeters) / 100;
 }
 
 export function floorLabel(planta: number): string {
@@ -275,4 +281,49 @@ export function artemusVersionToSpacePlan(project: ArtemusProject, version: Vers
     createdAt: version.fecha_generacion,
     updatedAt: version.fecha_generacion,
   };
+}
+
+/** The planta of a floor made by `artemusVersionToSpacePlan` ("floor-2" → 2), else its position. */
+function plantaDeFloor(floor: Floor, indice: number): number {
+  const numero = /^floor-(\d+)$/.exec(floor.id);
+  return numero ? Number(numero[1]) : indice + 1;
+}
+
+/**
+ * The inverse of `artemusVersionToSpacePlan` (US-06): the rooms of an edited plan
+ * as Artemus spaces in meters, ready for `editVersionLayout`.
+ *
+ * Every space of `baseVersion` comes back in its order. A room of the plan with
+ * the same `id` gives it a new rectangle (the bounding box of its polygon, in
+ * meters) and the planta of its floor; `id`, `nombre`, `zona`, `tipo` and
+ * `area_solicitada` stay those of the base version. A space the plan no longer
+ * has keeps its place, and a room the base version does not know is ignored:
+ * rooms are added or removed in Espacios, not in the drawing.
+ */
+export function spacePlanToArtemusSpaces(plan: Plan, baseVersion: VersionLayout): GeometriaEspacio[] {
+  const editadas = new Map<string, { room: Room; planta: number }>();
+  plan.floors.forEach((floor, indice) => {
+    for (const room of floor.rooms) {
+      if (room.polygon.length > 0) editadas.set(room.id, { room, planta: plantaDeFloor(floor, indice) });
+    }
+  });
+  return baseVersion.geometria.espacios.map((espacio) => {
+    const editada = editadas.get(espacio.id);
+    if (!editada) return { ...espacio };
+    const xs = editada.room.polygon.map((p) => p.x);
+    const ys = editada.room.polygon.map((p) => p.y);
+    const x = toMeters(Math.min(...xs));
+    const y = toMeters(Math.min(...ys));
+    const ancho = toMeters(Math.max(...xs) - Math.min(...xs));
+    const alto = toMeters(Math.max(...ys) - Math.min(...ys));
+    return {
+      ...espacio,
+      planta: editada.planta,
+      x,
+      y,
+      ancho,
+      alto,
+      area_obtenida: Math.round(ancho * alto * 100) / 100,
+    };
+  });
 }

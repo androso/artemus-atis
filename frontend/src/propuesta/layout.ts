@@ -16,6 +16,8 @@ export interface Transformacion {
   alto: number;
   /** Plot meters (y = 0 at the street) → canvas pixels, with the street at the bottom. */
   rect: (x: number, y: number, ancho: number, alto: number) => PixelRect;
+  /** Canvas pixels → plot meters (the inverse of `rect` for a point). */
+  metros: (px: number, py: number) => { x: number; y: number };
 }
 
 /** Fit the whole plot into ``anchoLienzo`` pixels, keeping ``margen`` free on every side. */
@@ -40,6 +42,10 @@ export function crearTransformacion(
       y: margen + (terreno.fondo - y - h) * escala,
       w: w * escala,
       h: h * escala,
+    }),
+    metros: (px, py) => ({
+      x: (px - margen) / escala,
+      y: terreno.fondo - (py - margen) / escala,
     }),
   };
 }
