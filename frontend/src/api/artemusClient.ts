@@ -531,9 +531,9 @@ function parseAbertura(value: unknown): GeometriaVentana {
 
 function parsePuerta(value: unknown): GeometriaPuerta {
   const abertura = parseAbertura(value);
-  const { principal } = value as Record<string, unknown>;
-  if (typeof principal !== 'boolean') throw invalidResponse();
-  return { ...abertura, principal };
+  const { principal, tipo = 'puerta' } = value as Record<string, unknown>;
+  if (typeof principal !== 'boolean' || (tipo !== 'puerta' && tipo !== 'paso')) throw invalidResponse();
+  return { ...abertura, principal, tipo };
 }
 
 function parseEstacionamiento(value: unknown): GeometriaEstacionamiento {

@@ -149,7 +149,11 @@ export interface GeometriaEspacio {
   area_obtenida: number;
 }
 
-/** A door on a shared wall; (x, y) is where it starts along that wall. */
+/**
+ * An opening on a shared wall; (x, y) is where it starts along that wall.
+ * `puerta` is a door with a leaf; `paso` is an open passage between two
+ * circulation pieces (hall, corridor, stairs).
+ */
 export interface GeometriaPuerta {
   planta: number;
   x: number;
@@ -157,6 +161,7 @@ export interface GeometriaPuerta {
   ancho: number;
   orientacion: OrientacionAbertura;
   principal: boolean;
+  tipo: 'puerta' | 'paso';
 }
 
 /** A window on an outer wall; (x, y) is where it starts along that wall. */

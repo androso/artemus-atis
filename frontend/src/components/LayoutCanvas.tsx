@@ -127,6 +127,7 @@ function dibujarPuerta(ctx: CanvasRenderingContext2D, t: Transformacion, puerta:
   ctx.moveTo(x0, y0);
   ctx.lineTo(x1, y1);
   ctx.stroke();
+  if (puerta.tipo === 'paso') return; // An open passage: just the gap.
   // Leaf and swing, hinged at the start of the gap.
   ctx.strokeStyle = puerta.principal ? '#8a4b16' : '#5f665f';
   ctx.lineWidth = puerta.principal ? 1.8 : 1.1;

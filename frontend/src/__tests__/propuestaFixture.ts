@@ -72,9 +72,9 @@ export const geometria: GeometriaLayout = {
     espacio('r-dorm-1', 'Dormitorio Principal', 'privada', 2, 1, 1, 4, 3.88, 16),
   ],
   puertas: [
-    { planta: 1, x: 1.5, y: 1, ancho: 1, orientacion: 'horizontal', principal: true },
-    { planta: 1, x: 2, y: 5, ancho: 0.9, orientacion: 'horizontal', principal: false },
-    { planta: 1, x: 4, y: 2, ancho: 0.9, orientacion: 'vertical', principal: false },
+    { planta: 1, x: 1.5, y: 1, ancho: 1, orientacion: 'horizontal', principal: true, tipo: 'puerta' },
+    { planta: 1, x: 2, y: 5, ancho: 0.9, orientacion: 'horizontal', principal: false, tipo: 'puerta' },
+    { planta: 1, x: 4, y: 2, ancho: 0.9, orientacion: 'vertical', principal: false, tipo: 'puerta' },
   ],
   ventanas: [
     { planta: 1, x: 4.9, y: 1, ancho: 1.2, orientacion: 'horizontal' },

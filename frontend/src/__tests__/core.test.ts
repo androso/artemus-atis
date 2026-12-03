@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GeometriaEspacio, VersionLayout } from '../types/artemus';
-import { DEFAULT_LAYERS, type Wall } from '../types/plan';
+import { DEFAULT_LAYERS, type Plan, type Wall } from '../types/plan';
 import {
   EXTERIOR_WALL_CM,
   INTERIOR_WALL_CM,
@@ -8,6 +8,7 @@ import {
   wallLengthCm,
 } from '../utils/artemusToPlan';
 import { geometria, proyecto, version } from './propuestaFixture';
+import { versionDelMotor } from './versionDelMotor';
 
 function conEspacios(espacios: GeometriaEspacio[]): VersionLayout {
   return {
@@ -27,7 +28,75 @@ function puntoEnMuro(wall: Wall, offsetCm: number) {
   };
 }
 
+/**
+ * Rooms you cannot walk to from the entry door: two rooms connect through an
+ * opening on a wall they share, and the stairs connect consecutive floors.
+ */
+function noAlcanzables(plan: Plan): string[] {
+  const vecinos = new Map<string, Set<string>>([['EXTERIOR', new Set()]]);
+  const unir = (a: string, b: string) => {
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (!vecinos.has(x)) vecinos.set(x, new Set());
+      vecinos.get(x)!.add(y);
+    }
+  };
+  plan.floors.forEach((floor) => {
+    for (const room of floor.rooms) vecinos.set(`${floor.id}/${room.id}`, vecinos.get(`${floor.id}/${room.id}`) ?? new Set());
+    for (const opening of floor.openings) {
+      if (opening.kind === 'window') continue;
+      const lados = floor.rooms.filter((room) => room.wallIds.includes(opening.wallId)).map((room) => `${floor.id}/${room.id}`);
+      if (lados.length === 2) unir(lados[0], lados[1]);
+      else if (lados.length === 1 && opening.styleId === 'entry-door') unir('EXTERIOR', lados[0]);
+    }
+  });
+  for (let i = 1; i < plan.floors.length; i += 1) {
+    const escalera = (floor: Plan['floors'][number]) => floor.rooms.find((room) => room.id.startsWith('escalera-'))!;
+    unir(`${plan.floors[i - 1].id}/${escalera(plan.floors[i - 1]).id}`, `${plan.floors[i].id}/${escalera(plan.floors[i]).id}`);
+  }
+  const vistos = new Set(['EXTERIOR']);
+  const pendientes = ['EXTERIOR'];
+  while (pendientes.length > 0) {
+    for (const siguiente of vecinos.get(pendientes.pop()!) ?? []) {
+      if (!vistos.has(siguiente)) {
+        vistos.add(siguiente);
+        pendientes.push(siguiente);
+      }
+    }
+  }
+  return [...vecinos.keys()].filter((id) => !vistos.has(id));
+}
+
 describe('artemusVersionToSpacePlan', () => {
+  it('con una versión real del motor, todo recinto se alcanza desde la entrada', () => {
+    const plan = artemusVersionToSpacePlan(proyecto, versionDelMotor);
+    const { puertas } = versionDelMotor.geometria;
+
+    expect(plan.floors).toHaveLength(2);
+    // Every door and passage of the engine lands on a wall.
+    for (const planta of [1, 2]) {
+      expect(plan.floors[planta - 1].openings.filter((o) => o.kind !== 'window')).toHaveLength(
+        puertas.filter((p) => p.planta === planta).length,
+      );
+    }
+    const pasos = plan.floors.flatMap((floor) => floor.openings.filter((o) => o.kind === 'passthrough'));
+    expect(pasos).toHaveLength(puertas.filter((p) => p.tipo === 'paso').length);
+    expect(pasos.every((o) => o.styleId === 'passthrough-plain')).toBe(true);
+    expect(plan.floors[0].openings.filter((o) => o.styleId === 'entry-door')).toHaveLength(1);
+    expect(noAlcanzables(plan)).toEqual([]);
+  });
+
+  it('sin los pasos de circulación, el pasillo y los recintos quedan aislados', () => {
+    const sinPasos: VersionLayout = {
+      ...versionDelMotor,
+      geometria: {
+        ...versionDelMotor.geometria,
+        puertas: versionDelMotor.geometria.puertas.filter((p) => p.tipo !== 'paso'),
+      },
+    };
+
+    expect(noAlcanzables(artemusVersionToSpacePlan(proyecto, sinPasos)).length).toBeGreaterThan(0);
+  });
+
   it('convierte metros a centímetros y crea una planta por nivel', () => {
     const plan = artemusVersionToSpacePlan(proyecto, version);
 

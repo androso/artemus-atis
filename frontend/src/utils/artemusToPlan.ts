@@ -185,8 +185,10 @@ function openingCenter(x: number, y: number, ancho: number, orientation: Orienta
 
 /**
  * Convert an Artemus layout version into a SpacePlanner plan: one Floor per
- * planta with closed rooms, shared walls deduplicated, and every door and window
- * hosted on its wall with a valid offset and width.
+ * planta with closed rooms, shared walls deduplicated, and every door, open
+ * passage (`passthrough`) and window hosted on its wall with a valid offset and
+ * width. The passages join the hall, corridors and stairs, so every room stays
+ * reachable from the entrance.
  */
 export function artemusVersionToSpacePlan(project: ArtemusProject, version: VersionLayout): Plan {
   const geometria = version.geometria;
@@ -217,17 +219,18 @@ export function artemusVersionToSpacePlan(project: ArtemusProject, version: Vers
     for (const puerta of geometria.puertas.filter((p) => p.planta === planta)) {
       const host = hostWall(walls, puerta.orientacion, openingCenter(puerta.x, puerta.y, puerta.ancho, puerta.orientacion));
       if (!host) continue;
+      const paso = puerta.tipo === 'paso';
       openings.push({
         id: `o-p${planta}-${openings.length + 1}`,
-        kind: 'door',
-        styleId: puerta.principal ? 'entry-door' : 'single-swing',
+        kind: paso ? 'passthrough' : 'door',
+        styleId: paso ? 'passthrough-plain' : puerta.principal ? 'entry-door' : 'single-swing',
         wallId: host.wall.id,
         ...fitOpening(host.wall, host.offsetCm, toCm(puerta.ancho)),
         heightCm: 210,
         sillHeightCm: 0,
         hinge: 'left',
         swing: 'inward',
-        openAngle: 90,
+        openAngle: paso ? 0 : 90,
       });
     }
     for (const ventana of geometria.ventanas.filter((v) => v.planta === planta)) {
