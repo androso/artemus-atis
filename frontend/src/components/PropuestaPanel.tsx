@@ -1,11 +1,30 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, CircleAlert, Download, LayoutGrid, TriangleAlert } from 'lucide-react';
-import { ArtemusApiError, generatePropuesta, getPropuesta } from '../api/artemusClient';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, CircleAlert, Download, LayoutGrid, PencilRuler, TriangleAlert } from 'lucide-react';
+import {
+  ArtemusApiError,
+  conflictosDe,
+  editVersionLayout,
+  generatePropuesta,
+  getPropuesta,
+  regeneratePropuesta,
+  restoreVersionLayout,
+} from '../api/artemusClient';
 import { formatArea } from '../espacios/validation';
+import { ajustarRecinto, cambiosDeEdicion, conflictosLocales, idsEnConflicto, origenVersion } from '../propuesta/edicion';
 import { ETIQUETAS_ESTADO, formatDiferencia, formatFechaVersion, plantasDe } from '../propuesta/layout';
-import type { ArtemusProject, PropuestaResponse, VersionLayout, ZonaGeometria } from '../types/artemus';
+import type {
+  ArtemusProject,
+  ConflictoEspacial,
+  GenerarPropuestaResult,
+  GeometriaEspacio,
+  GeometriaLayout,
+  PropuestaResponse,
+  VersionLayout,
+  ZonaGeometria,
+} from '../types/artemus';
 import { artemusVersionToSpacePlan, floorLabel } from '../utils/artemusToPlan';
 import LayoutCanvas from './LayoutCanvas';
+import { BarraEdicion, ComparadorVersiones, HistorialVersiones } from './PropuestaVersiones';
 
 interface PropuestaPanelProps {
   project: ArtemusProject;
@@ -13,6 +32,16 @@ interface PropuestaPanelProps {
 }
 
 type LoadState = 'loading' | 'ready' | 'failed';
+type Accion = 'generar' | 'restaurar' | 'guardar';
+
+/** A manual edit in progress (US-06): a working copy of the base version's spaces. */
+interface EstadoEdicion {
+  base: VersionLayout;
+  espacios: GeometriaEspacio[];
+  seleccionadoId: string | null;
+  /** Conflicts the server reported on the last save; cleared by the next change. */
+  conflictosServidor: ConflictoEspacial[];
+}
 
 const ZONA_LABELS: Record<ZonaGeometria, string> = {
   social: 'Social',
@@ -159,7 +188,8 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
   const [consulta, setConsulta] = useState<PropuestaResponse | null>(null);
   const [seleccionadaId, setSeleccionadaId] = useState<string | null>(null);
   const [planta, setPlanta] = useState(1);
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [accion, setAccion] = useState<Accion | null>(null);
+  const [edicion, setEdicion] = useState<EstadoEdicion | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -168,6 +198,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
     let isActive = true;
     setLoadState('loading');
     setServerError(null);
+    setEdicion(null);
     getPropuesta(projectId)
       .then((result) => {
         if (!isActive) return;
@@ -186,30 +217,92 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
     };
   }, [projectId, loadAttempt]);
 
+  const conflictos = useMemo(() => {
+    if (!edicion) return [];
+    return [...conflictosLocales(edicion.base.geometria, edicion.espacios), ...edicion.conflictosServidor];
+  }, [edicion]);
+  const enConflicto = useMemo(() => idsEnConflicto(conflictos), [conflictos]);
+
+  /** Show the version a generate, regenerate, edit or restore just created. */
+  function mostrarResultado(result: GenerarPropuestaResult, volverAPlanta1: boolean) {
+    setConsulta({
+      ok: true,
+      propuesta: result.propuesta,
+      versiones: result.versiones,
+      version_activa: result.versiones.find((v) => v.es_activa) ?? result.version,
+      pendientes: [],
+    });
+    setSeleccionadaId(result.version.version_id);
+    if (volverAPlanta1) setPlanta(1);
+    setSuccessMessage(result.mensaje);
+  }
+
   async function handleGenerate() {
     if (!consulta) return;
-    setIsGenerating(true);
+    setAccion('generar');
     setServerError(null);
     setSuccessMessage(null);
     try {
-      const result = await generatePropuesta(projectId);
-      setConsulta({
-        ok: true,
-        propuesta: result.propuesta,
-        versiones: result.versiones,
-        version_activa: result.versiones.find((version) => version.es_activa) ?? result.version,
-        pendientes: [],
-      });
-      setSeleccionadaId(result.version.version_id);
-      setPlanta(1);
-      setSuccessMessage(result.mensaje);
+      // The first proposal is generated; after that, each click is an alternative (US-06).
+      const result = consulta.versiones.length > 0
+        ? await regeneratePropuesta(projectId)
+        : await generatePropuesta(projectId);
+      mostrarResultado(result, true);
     } catch (error: unknown) {
       // The server re-checks the prerequisites: show what it reports as missing.
       const pendientes = pendientesDe(error);
       if (pendientes) setConsulta({ ...consulta, pendientes });
       setServerError(getErrorMessage(error));
     } finally {
-      setIsGenerating(false);
+      setAccion(null);
+    }
+  }
+
+  async function handleRestaurar(origen: VersionLayout) {
+    setAccion('restaurar');
+    setServerError(null);
+    setSuccessMessage(null);
+    try {
+      mostrarResultado(await restoreVersionLayout(projectId, origen.version_id), true);
+    } catch (error: unknown) {
+      setServerError(getErrorMessage(error));
+    } finally {
+      setAccion(null);
+    }
+  }
+
+  function iniciarEdicion(base: VersionLayout) {
+    setEdicion({ base, espacios: base.geometria.espacios.map((e) => ({ ...e })), seleccionadoId: null, conflictosServidor: [] });
+    setServerError(null);
+    setSuccessMessage(null);
+  }
+
+  function cambiarEspacio(espacio: GeometriaEspacio) {
+    setEdicion((actual) => actual && {
+      ...actual,
+      espacios: actual.espacios.map((e) => (e.id === espacio.id ? espacio : e)),
+      conflictosServidor: [],
+    });
+  }
+
+  async function handleGuardarEdicion() {
+    if (!edicion) return;
+    setAccion('guardar');
+    setServerError(null);
+    try {
+      const cambios = cambiosDeEdicion(edicion.base.geometria.espacios, edicion.espacios);
+      mostrarResultado(await editVersionLayout(projectId, edicion.base.version_id, cambios), false);
+      setEdicion(null);
+    } catch (error: unknown) {
+      const delServidor = conflictosDe(error);
+      if (delServidor.length > 0) {
+        // Collisions or rooms without access: mark them in red and keep editing.
+        setEdicion((actual) => actual && { ...actual, conflictosServidor: delServidor });
+      } else {
+        setServerError(getErrorMessage(error));
+      }
+    } finally {
+      setAccion(null);
     }
   }
 
@@ -227,10 +320,22 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
     );
   }
 
+  const ocupado = accion !== null || edicion !== null;
   const hayPendientes = consulta.pendientes.length > 0;
-  const version = consulta.versiones.find((v) => v.version_id === seleccionadaId) ?? consulta.version_activa;
-  const geometria = version?.geometria;
+  const version = edicion?.base
+    ?? consulta.versiones.find((v) => v.version_id === seleccionadaId)
+    ?? consulta.version_activa;
+  // While editing, the canvas shows the working copy. Its doors and windows are
+  // recomputed by the server on save, so the stale ones are hidden meanwhile.
+  const geometria: GeometriaLayout | undefined = edicion
+    ? { ...edicion.base.geometria, espacios: edicion.espacios, puertas: [], ventanas: [], zona_ampliacion: null }
+    : version?.geometria;
   const plantas = geometria ? plantasDe(geometria) : [];
+  const seleccionado = edicion?.espacios.find((e) => e.id === edicion.seleccionadoId) ?? null;
+  const editable = !readOnly && version !== undefined && version !== null && version.estado !== 'ACEPTADA';
+  const textoGenerar = accion === 'generar'
+    ? 'Generando…'
+    : consulta.versiones.length > 0 ? 'Regenerar alternativa' : 'Generar propuesta 2D';
 
   return (
     <div className="propuesta-panel">
@@ -239,19 +344,20 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
           <p className="eyebrow">Propuesta conceptual</p>
           <h2>Distribución 2D</h2>
           <p className="workspace-description">
-            Se genera a partir del terreno, los espacios y las preferencias guardados. Cada generación crea una versión
-            nueva con otra distribución y deja las anteriores como historial.
+            Se genera a partir del terreno, los espacios y las preferencias guardados. Regenerar crea otra alternativa;
+            también puede editar la distribución a mano o restaurar una versión anterior. Cada cambio queda como una
+            versión nueva en el historial.
           </p>
         </div>
         {!readOnly && (
           <button
             className="button button-primary"
             type="button"
-            disabled={isGenerating || hayPendientes}
+            disabled={ocupado || hayPendientes}
             onClick={() => void handleGenerate()}
           >
             <LayoutGrid size={15} aria-hidden="true" />
-            {isGenerating ? 'Generando…' : consulta.versiones.length > 0 ? 'Generar nueva versión' : 'Generar propuesta 2D'}
+            {textoGenerar}
           </button>
         )}
       </header>
@@ -276,7 +382,7 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             <VersionSelector
               versiones={consulta.versiones}
               seleccionada={version.version_id}
-              disabled={isGenerating}
+              disabled={ocupado}
               onChange={(versionId) => {
                 setSeleccionadaId(versionId);
                 setPlanta(1);
@@ -285,10 +391,23 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             />
             <span className={`version-chip version-${version.estado.toLowerCase()}`} aria-live="polite">
               {version.codigo_version} · {ETIQUETAS_ESTADO[version.estado]}{version.es_activa ? ' · Activa' : ''}
+              {' · '}{origenVersion(version)}
             </span>
+            {editable && !edicion && (
+              <button
+                className="button button-quiet"
+                type="button"
+                disabled={accion !== null}
+                onClick={() => iniciarEdicion(version)}
+                title="Mover y redimensionar recintos; se guarda como una versión nueva"
+              >
+                <PencilRuler size={14} aria-hidden="true" /> Editar distribución
+              </button>
+            )}
             <button
               className="button button-quiet"
               type="button"
+              disabled={edicion !== null}
               onClick={() => descargarPlanSpacePlanner(project, version)}
               title="Convierte la versión al formato de plano de SpacePlanner 2D"
             >
@@ -302,7 +421,10 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
                     type="button"
                     className={numero === planta ? 'stage-tab active' : 'stage-tab'}
                     aria-pressed={numero === planta}
-                    onClick={() => setPlanta(numero)}
+                    onClick={() => {
+                      setPlanta(numero);
+                      setEdicion((actual) => actual && { ...actual, seleccionadoId: null });
+                    }}
                   >
                     {floorLabel(numero)}
                   </button>
@@ -311,7 +433,24 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             )}
           </div>
 
-          {geometria.advertencias.length > 0 && (
+          {edicion && (
+            <BarraEdicion
+              codigoBase={edicion.base.codigo_version}
+              recintos={edicion.espacios.filter((e) => e.planta === planta && !e.es_circulacion)}
+              seleccionado={seleccionado}
+              conflictos={conflictos}
+              cambios={cambiosDeEdicion(edicion.base.geometria.espacios, edicion.espacios).length}
+              guardando={accion === 'guardar'}
+              onSeleccionar={(id) => setEdicion((actual) => actual && { ...actual, seleccionadoId: id })}
+              onMedida={(campo, valor) => {
+                if (seleccionado) cambiarEspacio(ajustarRecinto(seleccionado, { [campo]: valor }));
+              }}
+              onGuardar={() => void handleGuardarEdicion()}
+              onDescartar={() => setEdicion(null)}
+            />
+          )}
+
+          {!edicion && geometria.advertencias.length > 0 && (
             <div className="banner banner-warning propuesta-advertencias" role="alert">
               <TriangleAlert size={16} aria-hidden="true" />
               <ul>
@@ -320,34 +459,52 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             </div>
           )}
 
-          <div className="espacios-summary propuesta-metrics" aria-live="polite">
-            <div className="space-metric">
-              <span>Solicitado (m²)</span>
-              <strong>{formatArea(version.area_solicitada)}</strong>
+          {!edicion && (
+            <div className="espacios-summary propuesta-metrics" aria-live="polite">
+              <div className="space-metric">
+                <span>Solicitado (m²)</span>
+                <strong>{formatArea(version.area_solicitada)}</strong>
+              </div>
+              <div className={geometria.factor_escala < 1 ? 'space-metric metric-over' : 'space-metric'}>
+                <span>Obtenido (m²)</span>
+                <strong>{formatArea(version.area_obtenida)}</strong>
+              </div>
+              <div className="space-metric">
+                <span>Construible total (m²)</span>
+                <strong>{formatArea(geometria.terreno.area_construible_total)}</strong>
+              </div>
+              <div className="space-metric">
+                <span>Estacionamientos</span>
+                <strong>{geometria.estacionamientos_geom.length}</strong>
+              </div>
             </div>
-            <div className={geometria.factor_escala < 1 ? 'space-metric metric-over' : 'space-metric'}>
-              <span>Obtenido (m²)</span>
-              <strong>{formatArea(version.area_obtenida)}</strong>
-            </div>
-            <div className="space-metric">
-              <span>Construible total (m²)</span>
-              <strong>{formatArea(geometria.terreno.area_construible_total)}</strong>
-            </div>
-            <div className="space-metric">
-              <span>Estacionamientos</span>
-              <strong>{geometria.estacionamientos_geom.length}</strong>
-            </div>
-          </div>
+          )}
 
           <figure className="layout-figure">
-            <LayoutCanvas geometria={geometria} planta={planta} codigoVersion={version.codigo_version} />
+            <LayoutCanvas
+              geometria={geometria}
+              planta={planta}
+              codigoVersion={version.codigo_version}
+              edicion={edicion ? {
+                seleccionadoId: edicion.seleccionadoId,
+                enConflicto,
+                onSeleccionar: (id) => setEdicion((actual) => actual && { ...actual, seleccionadoId: id }),
+                onCambiar: cambiarEspacio,
+              } : undefined}
+            />
             <figcaption className="layout-legend">
               <span><i className="legend-swatch zone-social" aria-hidden="true" /> Social</span>
               <span><i className="legend-swatch zone-servicio" aria-hidden="true" /> Servicio</span>
               <span><i className="legend-swatch zone-privada" aria-hidden="true" /> Privada</span>
               <span><i className="legend-swatch legend-circulacion" aria-hidden="true" /> Circulación</span>
-              <span><i className="legend-swatch legend-puerta" aria-hidden="true" /> Puerta</span>
-              <span><i className="legend-swatch legend-ventana" aria-hidden="true" /> Ventana</span>
+              {edicion ? (
+                <span><i className="legend-swatch legend-conflicto" aria-hidden="true" /> Conflicto: no se puede guardar</span>
+              ) : (
+                <>
+                  <span><i className="legend-swatch legend-puerta" aria-hidden="true" /> Puerta</span>
+                  <span><i className="legend-swatch legend-ventana" aria-hidden="true" /> Ventana</span>
+                </>
+              )}
               {geometria.estacionamientos_geom.length > 0 && (
                 <span><i className="legend-swatch legend-estacionamiento" aria-hidden="true" /> Estacionamiento</span>
               )}
@@ -358,7 +515,28 @@ export default function PropuestaPanel({ project, readOnly }: PropuestaPanelProp
             </figcaption>
           </figure>
 
-          <PropuestaBalance version={version} />
+          {!edicion && <PropuestaBalance version={version} />}
+
+          <HistorialVersiones
+            versiones={consulta.versiones}
+            seleccionadaId={version.version_id}
+            readOnly={readOnly}
+            ocupado={ocupado}
+            onAbrir={(versionId) => {
+              setSeleccionadaId(versionId);
+              setPlanta(1);
+              setSuccessMessage(null);
+            }}
+            onRestaurar={(origen) => void handleRestaurar(origen)}
+          />
+
+          {consulta.versiones.length > 1 && (
+            <ComparadorVersiones
+              key={consulta.versiones.map((v) => v.version_id).join(',')}
+              proyectoId={projectId}
+              versiones={consulta.versiones}
+            />
+          )}
         </>
       )}
     </div>
