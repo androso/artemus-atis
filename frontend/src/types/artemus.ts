@@ -54,15 +54,23 @@ export interface EspacioRequerido {
   planta_asignada?: number | null;
 }
 
+interface OcupacionEspacios {
+  area_solicitada_total: number;
+  area_construible_total: number | null;
+  advertencias: string[];
+}
+
 export interface EspaciosResponse {
   ok: boolean;
   espacios: EspacioRequerido[];
   catalogo: EspacioCatalogoItem[];
-  area_total_solicitada: number;
-  area_maxima_construible?: number | null;
-  sobreocupacion?: boolean;
-  exceso_m2?: number;
-  advertencia?: string | null;
+  ocupacion: OcupacionEspacios;
+}
+
+export interface CambioEspacioResponse {
+  ok: boolean;
+  mensaje: string;
+  ocupacion: OcupacionEspacios;
 }
 
 export interface Preferencias {
@@ -82,20 +90,15 @@ export interface ResumenAlerta {
 }
 
 export interface ResumenProyecto {
-  ok: boolean;
-  proyecto: ArtemusProject;
   terreno: Terreno | null;
-  espacios: EspacioRequerido[];
-  totales: {
-    total_espacios: number;
-    area_solicitada: number;
-    area_construible_planta?: number | null;
-    area_construible_total?: number | null;
-    porcentaje_ocupacion?: number | null;
+  espacios: {
+    lista: EspacioRequerido[];
+    total_unidades: number;
+    area_solicitada_total: number;
   };
   preferencias: Preferencias | null;
   alertas: ResumenAlerta[];
-  listo_para_generar: boolean;
+  requisitos_completos: boolean;
 }
 
 export interface GeometriaEspacio {

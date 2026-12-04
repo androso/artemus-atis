@@ -7,6 +7,7 @@ import argparse
 import signal
 import sys
 from pathlib import Path
+from threading import Thread
 
 from backend.db import PlanDatabase
 from backend.export_pdf import generate_plan_pdf
@@ -52,9 +53,15 @@ def main(argv: list[str] | None = None) -> int:
         pdf_exporter=generate_plan_pdf,
     )
 
+    shutdown_requested = False
+
     def _shutdown(_signum: int, _frame: object) -> None:
-        print("\nDeteniendo SpacePlanner + Artemus...")
-        server.shutdown()
+        nonlocal shutdown_requested
+        if shutdown_requested:
+            return
+        shutdown_requested = True
+        # shutdown() waits for serve_forever() to exit, so it needs a separate thread.
+        Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
@@ -67,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         server.serve_forever()
+        if shutdown_requested:
+            print("\nDeteniendo SpacePlanner + Artemus...")
     finally:
         server.server_close()
         plan_db.close()

@@ -51,6 +51,7 @@ import type {
   ComparacionVersiones,
   EspacioCatalogoItem,
   EspacioRequerido,
+  EspaciosResponse,
   ExportacionRegistro,
   FichaAuditoria,
   Preferencias,
@@ -153,6 +154,14 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
   const [decision, setDecision] = useState<'APROBADO' | 'REQUIERE_AJUSTES'>('APROBADO');
   const [comentarios, setComentarios] = useState('');
 
+  const applyEspacios = useCallback(({ espacios, catalogo, ocupacion }: EspaciosResponse) => {
+    setEspacios(espacios);
+    setCatalogo(catalogo);
+    setAreaSolicitada(ocupacion.area_solicitada_total);
+    setAreaConstruible(ocupacion.area_construible_total);
+    setSobreocupacionMsg(ocupacion.advertencias[0] ?? null);
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -180,11 +189,7 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
         setHasTerreno(false);
       }
 
-      setEspacios(espResp.espacios || []);
-      setCatalogo(espResp.catalogo || []);
-      setAreaSolicitada(espResp.area_total_solicitada || 0);
-      setAreaConstruible(espResp.area_maxima_construible ?? null);
-      setSobreocupacionMsg(espResp.advertencia || null);
+      applyEspacios(espResp);
 
       if (prefResp.estilos?.length) setEstilos(prefResp.estilos);
       if (prefResp.preferencias) {
@@ -213,7 +218,7 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [project.id]);
+  }, [project.id, applyEspacios]);
 
   useEffect(() => {
     loadAll();
@@ -224,10 +229,7 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
       listEspacios(project.id),
       getResumen(project.id),
     ]);
-    setEspacios(espResp.espacios || []);
-    setAreaSolicitada(espResp.area_total_solicitada || 0);
-    setAreaConstruible(espResp.area_maxima_construible ?? null);
-    setSobreocupacionMsg(espResp.advertencia || null);
+    applyEspacios(espResp);
     setResumen(resResp);
   };
 
@@ -281,15 +283,12 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
       const resp = editingSpaceId
         ? await updateEspacio(project.id, editingSpaceId, payload)
         : await addEspacio(project.id, payload);
-      setEspacios(resp.espacios || []);
-      setAreaSolicitada(resp.area_total_solicitada || 0);
-      setAreaConstruible(resp.area_maxima_construible ?? null);
-      setSobreocupacionMsg(resp.advertencia || null);
       setEditingSpaceId(null);
-      setResumen(await getResumen(project.id));
+      await refreshSummaryAndSpaces();
+      const advertencia = resp.ocupacion.advertencias[0];
       setFeedback({
-        kind: resp.advertencia ? 'warn' : 'ok',
-        text: resp.advertencia || 'Programa de espacios actualizado.',
+        kind: advertencia ? 'warn' : 'ok',
+        text: advertencia ?? resp.mensaje,
       });
     } catch (err) {
       setFeedback({
@@ -305,12 +304,8 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
     setFeedback(null);
     setSaving(true);
     try {
-      const resp = await deleteEspacio(project.id, espacioId);
-      setEspacios(resp.espacios || []);
-      setAreaSolicitada(resp.area_total_solicitada || 0);
-      setAreaConstruible(resp.area_maxima_construible ?? null);
-      setSobreocupacionMsg(resp.advertencia || null);
-      setResumen(await getResumen(project.id));
+      await deleteEspacio(project.id, espacioId);
+      await refreshSummaryAndSpaces();
     } catch (err) {
       setFeedback({
         kind: 'err',
@@ -1039,8 +1034,8 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
                     <h2>US-10 · Resumen de requisitos del proyecto</h2>
                     <p>Vista consolidada de terreno, programa arquitectónico y preferencias.</p>
                   </div>
-                  <span className={`artemus-pill ${resumen.listo_para_generar ? 'ok' : 'warn'}`}>
-                    {resumen.listo_para_generar ? (
+                  <span className={`artemus-pill ${resumen.requisitos_completos ? 'ok' : 'warn'}`}>
+                    {resumen.requisitos_completos ? (
                       <>
                         <CheckCircle2 size={14} /> Listo para generar 2D
                       </>
@@ -1143,8 +1138,8 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
                   <div className="artemus-summary-box full">
                     <div className="artemus-summary-box-head">
                       <h3>
-                        Programa de espacios ({resumen.totales.total_espacios} recintos ·{' '}
-                        {resumen.totales.area_solicitada.toFixed(1)} m²)
+                        Programa de espacios ({resumen.espacios.total_unidades} recintos ·{' '}
+                        {resumen.espacios.area_solicitada_total.toFixed(1)} m²)
                       </h3>
                       {isOwner && (
                         <button
@@ -1167,7 +1162,7 @@ export const ArtemusProjectPanel: React.FC<ArtemusProjectPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {resumen.espacios.map((e) => (
+                        {resumen.espacios.lista.map((e) => (
                           <tr key={e.id}>
                             <td>{e.tipo}</td>
                             <td>{e.zona}</td>
