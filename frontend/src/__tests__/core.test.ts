@@ -193,8 +193,7 @@ describe('Artemus layout to SpacePlanner converter (US-05)', () => {
         nombre: 'Casa San Miguel',
         descripcion: 'Demo',
         estado: 'PROPUESTA_GENERADA',
-        creado_en: '2026-11-29T00:00:00Z',
-        actualizado_en: '2026-11-29T00:00:00Z',
+        fecha_creacion: '2026-11-29T00:00:00Z',
       },
       {
         id: 'ver-1',

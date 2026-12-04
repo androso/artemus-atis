@@ -49,15 +49,18 @@ interface DashboardProps {
   onDeletePlan: (planId: string) => void;
 }
 
-function relativeTimeEs(iso: string): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return 'hace unos segundos';
+function relativeTimeEs(iso: string, prefix = ''): string {
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return 'Fecha no disponible';
+
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return `${prefix}hace unos segundos`;
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `hace ${mins} min`;
+  if (mins < 60) return `${prefix}hace ${mins} min`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `hace ${hrs} h`;
+  if (hrs < 24) return `${prefix}hace ${hrs} h`;
   const days = Math.floor(hrs / 24);
-  return `hace ${days} día${days === 1 ? '' : 's'}`;
+  return `${prefix}hace ${days} día${days === 1 ? '' : 's'}`;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -366,7 +369,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         </p>
                         <div className="artemus-project-card-foot">
                           <span className="muted">
-                            Actualizado {relativeTimeEs(proj.actualizado_en || proj.creado_en)}
+                            {relativeTimeEs(proj.fecha_creacion, 'Creado ')}
                           </span>
                           <div className="artemus-btn-group">
                             <button

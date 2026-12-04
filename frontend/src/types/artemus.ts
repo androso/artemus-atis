@@ -21,8 +21,7 @@ export interface ArtemusProject {
   nombre: string;
   descripcion: string;
   estado: string;
-  creado_en: string;
-  actualizado_en: string;
+  fecha_creacion: string;
   propietario_nombre?: string;
 }
 
