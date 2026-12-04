@@ -3,6 +3,7 @@ import type {
   ArtemusRole,
   ArtemusUser,
   AuthResponse,
+  CambioEspacioResponse,
   ComparacionVersiones,
   EspaciosResponse,
   ExportacionRegistro,
@@ -185,8 +186,8 @@ export async function listEspacios(proyectoId: string): Promise<EspaciosResponse
 export async function addEspacio(
   proyectoId: string,
   input: { tipo: string; zona: string; cantidad: number; area_deseada: number }
-): Promise<EspaciosResponse> {
-  return request<EspaciosResponse>(`/api/proyectos/${encodeURIComponent(proyectoId)}/espacios`, {
+): Promise<CambioEspacioResponse> {
+  return request<CambioEspacioResponse>(`/api/proyectos/${encodeURIComponent(proyectoId)}/espacios`, {
     method: 'POST',
     body: input,
   });
@@ -196,8 +197,8 @@ export async function updateEspacio(
   proyectoId: string,
   espacioId: string,
   input: { tipo: string; zona: string; cantidad: number; area_deseada: number }
-): Promise<EspaciosResponse> {
-  return request<EspaciosResponse>(
+): Promise<CambioEspacioResponse> {
+  return request<CambioEspacioResponse>(
     `/api/proyectos/${encodeURIComponent(proyectoId)}/espacios/${encodeURIComponent(espacioId)}`,
     { method: 'PUT', body: input }
   );
@@ -206,8 +207,8 @@ export async function updateEspacio(
 export async function deleteEspacio(
   proyectoId: string,
   espacioId: string
-): Promise<EspaciosResponse> {
-  return request<EspaciosResponse>(
+): Promise<CambioEspacioResponse> {
+  return request<CambioEspacioResponse>(
     `/api/proyectos/${encodeURIComponent(proyectoId)}/espacios/${encodeURIComponent(espacioId)}`,
     { method: 'DELETE' }
   );
@@ -236,7 +237,10 @@ export async function savePreferencias(
 // === US-10: Resumen ===
 
 export async function getResumen(proyectoId: string): Promise<ResumenProyecto> {
-  return request<ResumenProyecto>(`/api/proyectos/${encodeURIComponent(proyectoId)}/resumen`);
+  const { resumen } = await request<{ ok: boolean; resumen: ResumenProyecto }>(
+    `/api/proyectos/${encodeURIComponent(proyectoId)}/resumen`
+  );
+  return resumen;
 }
 
 // === US-05: Propuesta y generación 2D ===
